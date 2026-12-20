@@ -189,7 +189,10 @@ profiles and picks one per request:
   for a 2026-07-28 client that declares the extension. Standard error codes
   (`-32023` to `-32027`), a random `webhook-id` that stays the same across
   retries, `deliveryStatus` on a refresh, and a signed `terminated` message
-  when access is revoked (sent after `emit` returns, never retried). A
+  when access is revoked (sent after `emit` returns, never retried, and
+  cancelled by a new subscribe for the same id, by `app.stop()` and by the
+  `installMcpEvents` uninstall; a custom `McpEventEmitter` may implement the
+  optional `cancelTerminations(id?)` for the same). A
   receiver dedupes on the body's `eventId`. Tested against the SDK's own
   `EventsClientExtension`.
 - **`sketch`** — the earlier shape OpenAI documented, for every other client.

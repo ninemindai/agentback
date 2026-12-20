@@ -2,7 +2,7 @@
 // This file is licensed under the MIT License.
 // License text available at https://opensource.org/license/mit/
 
-import {afterEach, describe, expect, it} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {z} from 'zod';
 import {Application} from '@agentback/core';
 import {
@@ -130,6 +130,56 @@ describe('installMcpEvents (revertible install)', () => {
     });
     await new Promise(r => setTimeout(r, 100));
     expect(attempts).toBe(0);
+  });
+
+  it('cancels the terminated queue on uninstall, and a reinstall sends again', async () => {
+    const a = givenApp();
+    const signals: AbortSignal[] = [];
+    const {uninstall} = await installMcpEvents(a, {
+      // An endpoint that never answers a `terminated` POST.
+      transport: req => {
+        signals.push(req.signal!);
+        return new Promise<never>(() => {});
+      },
+    });
+    const store = await a.get(MCPBindings.SUBSCRIPTION_STORE);
+    const sub = (id: string) => ({
+      id,
+      principal: 'p',
+      profile: {},
+      name: 'ping',
+      arguments: {},
+      url: 'https://h.example.com/',
+      secret: 'whsec_' + btoa('k'.repeat(32)),
+      expiresAt: null,
+      createdAt: 0,
+      refreshedAt: 0,
+      wire: 'sep' as const,
+    });
+    await store.put(sub('sub_1'));
+    await store.put(sub('sub_2'));
+    a.bind(MCPBindings.EVENT_ACCESS_CHECK).to(() => false);
+    const emitter = await a.get(MCPBindings.EVENTS);
+    expect((await emitter.emit('ping', {n: 1})).revoked).toBe(2);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+
+    await uninstall();
+    expect(signals[0]!.aborted).toBe(true);
+    await new Promise(r => setTimeout(r, 50));
+    // The queued message for the second subscription was never sent.
+    expect(signals).toHaveLength(1);
+
+    let sent = 0;
+    const again = await installMcpEvents(a, {
+      transport: async () => {
+        sent++;
+        return {status: 200, body: ''};
+      },
+    });
+    await store.put(sub('sub_3'));
+    expect((await emitter.emit('ping', {n: 2})).revoked).toBe(1);
+    await vi.waitFor(() => expect(sent).toBe(1));
+    await again.uninstall();
   });
 
   it('rides the app’s JobQueue binding when there is one', async () => {

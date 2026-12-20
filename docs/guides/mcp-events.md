@@ -184,7 +184,13 @@ Three limits of `sep` as built:
   messages go out one at a time, each holds its place for 30 s at most (its POST is then cancelled), and
   past 1,000 pending a message is dropped with a warning. It is
   not sent when the same subscription was made again before it went out,
-  because it would end the new one at the receiver. A client that misses it
+  because it would end the new one at the receiver. A subscribe that lands
+  while the POST is on its way aborts that POST. One the endpoint has
+  already received cannot be taken back, and the SDK's client then ends the
+  new subscription on its side while the server still holds it.
+  `app.stop()` and the uninstall of `installMcpEvents` cancel every message
+  still queued or on its way. The cancel is per process: a subscribe that
+  another replica answers aborts nothing here. A client that misses the message
   learns on its next refresh, which answers Forbidden.
 - **Dedupe on `eventId`, not on `webhook-id`.** The `webhook-id` is the same
   on every retry of one delivery. A later re-emit of the same `eventId` is a

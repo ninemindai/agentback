@@ -811,6 +811,133 @@ describe('revocation and the terminated envelope', () => {
     expect(delivery.terminated).toHaveLength(0);
   });
 
+  it('app.stop() cancels the queue, and a restarted app sends again', async () => {
+    const ctx = await givenServer();
+    await ctx.app.start();
+    await subscribe(ctx.server, 'sep');
+    await subscribe(ctx.server, 'sep', 'https://hooks.example.com/second');
+    ctx.app.bind(MCPBindings.EVENT_ACCESS_CHECK).to(() => false);
+    const emitter = await ctx.app.get(MCPBindings.EVENTS);
+    const signals: AbortSignal[] = [];
+    // An endpoint that never answers, on a transport that ignores its signal.
+    ctx.delivery.terminate = (_sub, _error, opts) => {
+      signals.push(opts!.signal!);
+      return new Promise<void>(() => {});
+    };
+    expect((await emitter.emit('doc.touched', {by: 'a'})).revoked).toBe(2);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+
+    await ctx.app.stop();
+    expect(signals[0]!.aborted).toBe(true);
+    const pending = () =>
+      (emitter as unknown as {pendingTerminations: number}).pendingTerminations;
+    // The open POST gives up its place, and the queued one is never sent.
+    await vi.waitFor(() => expect(pending()).toBe(0));
+    expect(signals).toHaveLength(1);
+
+    await ctx.app.start();
+    ctx.app.bind(MCPBindings.EVENT_ACCESS_CHECK).to(() => true);
+    await subscribe(ctx.server, 'sep');
+    ctx.app.bind(MCPBindings.EVENT_ACCESS_CHECK).to(() => false);
+    let sent = 0;
+    ctx.delivery.terminate = async () => {
+      sent++;
+    };
+    expect((await emitter.emit('doc.touched', {by: 'a'})).revoked).toBe(1);
+    await vi.waitFor(() => expect(sent).toBe(1));
+  });
+
+  it('an emit still running when the app stops queues no envelope', async () => {
+    const ctx = await givenServer();
+    await ctx.app.start();
+    await subscribe(ctx.server, 'sep');
+    // The emit is held in its access check while the app stops.
+    let release!: () => void;
+    const held = new Promise<void>(r => (release = r));
+    let checking = false;
+    ctx.app.bind(MCPBindings.EVENT_ACCESS_CHECK).to(async () => {
+      checking = true;
+      await held;
+      return false;
+    });
+    const emitter = await ctx.app.get(MCPBindings.EVENTS);
+    let started = 0;
+    ctx.delivery.terminate = async () => {
+      started++;
+    };
+    const emitting = emitter.emit('doc.touched', {by: 'a'});
+    await vi.waitFor(() => expect(checking).toBe(true));
+    await ctx.app.stop();
+    release();
+    // The revocation itself still happens.
+    expect((await emitting).revoked).toBe(1);
+    await new Promise(r => setTimeout(r, 20));
+    expect(started).toBe(0);
+    expect(
+      (emitter as unknown as {pendingTerminations: number}).pendingTerminations,
+    ).toBe(0);
+  });
+
+  it('a subscribe cancels the open envelope for its own id', async () => {
+    const {server, emitter, delivery, app: a} = await revoked('sep');
+    const signals: AbortSignal[] = [];
+    delivery.terminate = (_sub, _error, opts) => {
+      signals.push(opts!.signal!);
+      return new Promise<void>(() => {});
+    };
+    expect((await emitter.emit('doc.touched', {by: 'a'})).revoked).toBe(1);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    // Access is back, and the same identity subscribes again: same id.
+    a.bind(MCPBindings.EVENT_ACCESS_CHECK).to(() => true);
+    await subscribe(server, 'sep');
+    expect(signals[0]!.aborted).toBe(true);
+  });
+
+  it('a subscribe for another id leaves the open envelope alone', async () => {
+    const {server, emitter, delivery, app: a} = await revoked('sep');
+    const signals: AbortSignal[] = [];
+    delivery.terminate = (_sub, _error, opts) => {
+      signals.push(opts!.signal!);
+      return new Promise<void>(() => {});
+    };
+    expect((await emitter.emit('doc.touched', {by: 'a'})).revoked).toBe(1);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    a.bind(MCPBindings.EVENT_ACCESS_CHECK).to(() => true);
+    await subscribe(server, 'sep', 'https://hooks.example.com/second');
+    expect(signals[0]!.aborted).toBe(false);
+  });
+
+  it('a subscribe during the liveness read stops that envelope', async () => {
+    const {server, emitter, delivery, store, app: a} = await revoked('sep');
+    // Hold the queue's read of the deleted id until a subscribe has landed.
+    const get = store.get.bind(store);
+    let release!: () => void;
+    const held = new Promise<void>(r => (release = r));
+    let deleted = false;
+    let reads = 0;
+    const del = store.delete.bind(store);
+    store.delete = async (id: string) => {
+      const removed = await del(id);
+      deleted = true;
+      return removed;
+    };
+    store.get = async (id: string) => {
+      // The first read after the delete is the queue's.
+      if (deleted && reads++ === 0) {
+        await held;
+        return undefined;
+      }
+      return get(id);
+    };
+    expect((await emitter.emit('doc.touched', {by: 'a'})).revoked).toBe(1);
+    await vi.waitFor(() => expect(reads).toBe(1));
+    a.bind(MCPBindings.EVENT_ACCESS_CHECK).to(() => true);
+    await subscribe(server, 'sep');
+    release();
+    await new Promise(r => setTimeout(r, 20));
+    expect(delivery.terminated).toHaveLength(0);
+  });
+
   it('a failing envelope does not fail the emit', async () => {
     const {emitter, delivery} = await revoked('sep');
     delivery.terminate = async () => {
