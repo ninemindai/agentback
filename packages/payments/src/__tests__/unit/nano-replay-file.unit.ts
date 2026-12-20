@@ -4,11 +4,12 @@
 
 import {
   appendFileSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import {tmpdir} from 'node:os';
+import {hostname, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {describe, it, expect} from 'vitest';
 import {
@@ -42,7 +43,9 @@ describe('FileNanoReplayStore', () => {
 
   it('still refuses a claimed hash after a restart', () => {
     const path = claimsPath();
-    new FileNanoReplayStore(path).claim(A);
+    const first = new FileNanoReplayStore(path);
+    first.claim(A);
+    first.close();
     const reopened = new FileNanoReplayStore(path);
     expect(reopened.has(A)).toBe(true);
     expect(reopened.claim(A)).toBe(false);
@@ -52,7 +55,9 @@ describe('FileNanoReplayStore', () => {
 
   it('drops a last line cut short by a crash', () => {
     const path = claimsPath();
-    new FileNanoReplayStore(path).claim(A);
+    const first = new FileNanoReplayStore(path);
+    first.claim(A);
+    first.close();
     appendFileSync(path, B.slice(0, 20));
     const reopened = new FileNanoReplayStore(path);
     expect(reopened.has(A)).toBe(true);
@@ -66,6 +71,8 @@ describe('FileNanoReplayStore', () => {
     const path = claimsPath();
     writeFileSync(path, `${A}\nnot-a-hash\n`);
     expect(() => new FileNanoReplayStore(path)).toThrow(/line 2/);
+    // The failed boot does not leave its lock behind.
+    expect(existsSync(`${path}.lock`)).toBe(false);
   });
 
   it('refuses a lower-case or malformed hash', () => {
@@ -101,12 +108,16 @@ describe('FileNanoReplayStore', () => {
         payload: {blockHash: A},
       }),
     ).toString('base64');
-    const boot = () =>
-      new NanoFacilitator({
+    let store: FileNanoReplayStore | undefined;
+    const boot = () => {
+      store?.close();
+      store = new FileNanoReplayStore(path);
+      return new NanoFacilitator({
         rpc: {blockInfo: async h => (h === A ? send : undefined)},
-        replayStore: new FileNanoReplayStore(path),
+        replayStore: store,
         now: () => NOW_S * 1000,
       });
+    };
 
     expect((await boot().settle(pay, accepts)).success).toBe(true);
     const restarted = boot();
@@ -115,5 +126,73 @@ describe('FileNanoReplayStore', () => {
       reason: 'nano: block already used',
     });
     expect((await restarted.settle(pay, accepts)).success).toBe(false);
+  });
+});
+
+describe('FileNanoReplayStore lock', () => {
+  it('refuses a second owner of one file while the first is open', () => {
+    const path = claimsPath();
+    const old = new FileNanoReplayStore(path);
+    expect(old.claim(A)).toBe(true);
+    // Before the lock, the second store loaded the file, did not see A, and
+    // claimed it again.
+    expect(() => new FileNanoReplayStore(path)).toThrow(/is held/);
+    expect(old.claim(A)).toBe(false);
+    expect(readFileSync(path, 'utf8')).toBe(`${A}\n`);
+  });
+
+  it('opens again once the owner closes, and refuses claims after close', () => {
+    const path = claimsPath();
+    const old = new FileNanoReplayStore(path);
+    old.claim(A);
+    old.close();
+    old.close();
+    expect(existsSync(`${path}.lock`)).toBe(false);
+    expect(() => old.claim(B)).toThrow(/closed/);
+    const next = new FileNanoReplayStore(path);
+    expect(next.claim(A)).toBe(false);
+    next.close();
+  });
+
+  it('refuses a lock held by another live process on this host', () => {
+    const path = claimsPath();
+    writeFileSync(`${path}.lock`, `${process.ppid} ${hostname()}\n`);
+    expect(() => new FileNanoReplayStore(path)).toThrow(/is held/);
+    expect(readFileSync(`${path}.lock`, 'utf8')).toBe(
+      `${process.ppid} ${hostname()}\n`,
+    );
+  });
+
+  it('refuses a lock written from another host', () => {
+    const path = claimsPath();
+    writeFileSync(`${path}.lock`, `${process.pid} not-${hostname()}\n`);
+    expect(() => new FileNanoReplayStore(path)).toThrow(/on host/);
+  });
+
+  it('refuses a lock it cannot read', () => {
+    const path = claimsPath();
+    writeFileSync(`${path}.lock`, 'garbage');
+    expect(() => new FileNanoReplayStore(path)).toThrow(/unreadable owner/);
+  });
+
+  it('takes over a lock whose process on this host is gone', () => {
+    const path = claimsPath();
+    // Above Linux's PID_MAX_LIMIT (2^22), so no process has it.
+    writeFileSync(`${path}.lock`, `4194305 ${hostname()}\n`);
+    const store = new FileNanoReplayStore(path);
+    expect(readFileSync(`${path}.lock`, 'utf8')).toBe(
+      `${process.pid} ${hostname()}\n`,
+    );
+    expect(store.claim(A)).toBe(true);
+    store.close();
+  });
+
+  it('takes over a lock left by an earlier process with this pid', () => {
+    // A container restarts its server as pid 1 again.
+    const path = claimsPath();
+    writeFileSync(`${path}.lock`, `${process.pid} ${hostname()}\n`);
+    const store = new FileNanoReplayStore(path);
+    expect(() => new FileNanoReplayStore(path)).toThrow(/this process/);
+    store.close();
   });
 });
