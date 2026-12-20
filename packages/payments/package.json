@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./fs": {
+      "types": "./dist/fs/nano-replay-file.d.ts",
+      "import": "./dist/fs/nano-replay-file.js"
     }
   },
   "files": [
