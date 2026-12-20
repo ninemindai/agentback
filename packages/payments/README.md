@@ -146,17 +146,35 @@ node clock skew, 60s between our own instances). A `retentionSeconds` below
 constructed, so a store too short for the default fails at boot rather than
 after a payer has sent XNO.
 
-For a single process, `FileNanoReplayStore` keeps claims in an append-only
-file (one block hash per line, flushed to disk before `claim` returns), so a
-block that paid before a restart is still refused after it. It keeps every
-claim forever, uses only `node:fs`, and drops a last line cut short by a crash
-when it reopens; any other bad line stops the boot. Several instances still
-need a shared store.
+For a single process, `FileNanoReplayStore` (the Node-only
+`@agentback/payments/fs` subpath, so the package barrel does not pull
+`node:fs`) keeps claims in an append-only file (one block hash per line,
+flushed to disk before `claim` returns), so a block that paid before a restart
+is still refused after it. The file's directory is flushed too, after the file
+is created and after a repair rewrites it, so the file name survives a power
+loss. It keeps every claim forever and drops a last line cut short by a crash
+when it reopens; any other bad line stops the boot.
+
+One store owns a file, and the constructor enforces it with an exclusive lock
+file, `<path>.lock` (created with `O_EXCL`, holding the owner's pid and host
+name). A second store on the same path, in the same process or another, throws
+while the owner is alive, so an overlapping restart (the old process still
+draining) or a second cluster worker fails at boot instead of letting one
+block pay twice. Stop the old process, or call `close()` on its store, before
+the new one starts; a deployment that needs overlap needs a shared store. A
+lock left by a process on this host that has exited is taken over. A lock
+written from another host name is never taken over, because its owner cannot
+be checked: delete it by hand once that owner is gone (containers that get a
+new host name on each restart hit this after a crash). The lock protects
+processes on one host and local filesystem; it does not hold across hosts on
+NFS or other network filesystems. Several instances still need a shared store.
 
 ```ts
-import {FileNanoReplayStore} from '@agentback/payments';
+import {FileNanoReplayStore} from '@agentback/payments/fs';
 
 const spentBlocks = new FileNanoReplayStore('/var/lib/myapp/nano-claims.txt');
+// On shutdown, after the server stops taking requests:
+spentBlocks.close();
 ```
 
 **Without a binding, a block hash is a bearer proof.** Nothing in the send
@@ -172,7 +190,8 @@ commitment (xno-binding v1, option C). The entry carries
 exactly `maxAmountRequired` raw to `payTo` with the block's representative
 set to `nanoOrderCommitment(orderId, payTo, maxAmountRequired)` (the
 SHA-256 of `"xno-binding/v1/rep|" + orderId + "|" + payTo + "|" + amount`,
-encoded as a `nano_` account), and presents both:
+encoded as a `nano_` account; `payTo` is hashed in its `nano_` form, so a
+legacy `xrb_` address is rewritten to `nano_` first), and presents both:
 
 ```json
 {
@@ -191,7 +210,17 @@ other than the exact price; the settled receipt carries the `orderId`. The
 replay store still makes each block pay once. The order id is the payer's
 secret until it presents the payment, so keep it out of logs and URLs.
 Without `requireBinding` nothing changes; keep `maxTimeoutSeconds` short and
-prices small for unbound requirements.
+prices small for unbound requirements. A Nano requirement whose
+`extra.binding` names any other value (a typo, a later version) is refused
+with `nano: unknown binding`, never treated as unbound.
+
+**A bound send changes the payer's representative.** In Nano the
+representative of an account's latest block is the account's voting delegate,
+so after a bound payment the payer's balance is delegated to the commitment
+account, which has no private key and never votes. Payments are unaffected,
+but the payer's voting weight is idle until its next block sets a
+representative again. A wallet should restore the payer's own representative
+in its next block (any later send, receive or change block can do it).
 
 ## MPP (sessions)
 
