@@ -121,7 +121,9 @@ await installMcpHttp(app, {auth}); // subscriptions need a principal
   2026-07-28 client declaring `extensions["io.modelcontextprotocol/events"]`:
   codes `-32023`…`-32027`, a random `webhook-id` stable across retries,
   `deliveryStatus` on a refresh, a signed `terminated` POST on revocation
-  (once, not retried, sent after `emit` returns). A `sep` receiver dedupes on
+  (once, not retried, sent after `emit` returns; a new subscribe for the
+  same id, `app.stop()` and the `installMcpEvents` uninstall cancel it). A
+  `sep` receiver dedupes on
   the body's `eventId`: a re-emit gets a new `webhook-id`. `sketch` (OpenAI's shape, codes `-32011`…`-32015`,
   `webhook-id` = `eventId`) for everyone else — the default, bytes unchanged.
   The capability is advertised both top-level and under `extensions`.

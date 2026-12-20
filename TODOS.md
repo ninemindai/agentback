@@ -439,7 +439,9 @@ flagged it as the user's call, so confirm before scheduling.**
   `createdAt` in the store port would close it.
   Since the 2026-12-19 review the `terminated` message is skipped when the
   id is live again, so a refresh that lands after the delete is no longer
-  ended at the receiver. The delete itself still acts on an old snapshot.
+  ended at the receiver. Since the army review of the same day a subscribe
+  also aborts a `terminated` POST that is on its way for its id. The delete
+  itself still acts on an old snapshot.
 - **Review 2026-12-19, recorded and not built.**
   - `createdAt` is the only generation mark. A delete and a re-subscribe in
     one millisecond let an old attempt write status for the new subscription.
@@ -497,8 +499,19 @@ flagged it as the user's call, so confirm before scheduling.**
     `elicit.ask(...)` also when the call was `elicit.url(...)`.
   - A store whose `recordDelivery` never answers costs each attempt 2 s. A
     short pause on status writes after a timeout would keep throughput.
-  - `terminated` messages are not tracked by `app.stop()`, and a refresh that
-    lands while one is in flight is still ended at the receiver.
+  - A `terminated` POST the endpoint has already received when a refresh
+    lands cannot be taken back. The SDK's client then ends the new
+    subscription on its side, and the server still holds it. The
+    server cannot close this by ordering its replies: the client acts on a
+    `terminated` message that arrived before its subscribe result.
+  - `app.stop()` cancels `terminated` messages only on an app that was
+    started. An emit on an app that never started has no stop to run.
+  - The `installMcpEvents` uninstall cancels the messages pending at that
+    moment. An emit already running holds the old delivery and can still
+    queue one through it afterwards. `app.stop()` has a flag for this case;
+    the uninstall does not.
+  - The cancel of a `terminated` message is per process. On several
+    replicas a subscribe on one aborts nothing on another.
   - `annotations.lastModified` checks the ISO 8601 shape, not the calendar:
     `'2026-02-30'` becomes 2 March.
 - **`mcp-host` cannot relay a URL question.** The gateway declares

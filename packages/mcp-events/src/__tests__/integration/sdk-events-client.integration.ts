@@ -24,7 +24,11 @@ import {
 } from '@modelcontextprotocol/client';
 import {EventsClientExtension} from '@modelcontextprotocol/client/ext/events';
 import {installMcpEvents} from '../../install.js';
-import type {WebhookRequest, WebhookTransport} from '../../transport.js';
+import type {
+  WebhookRequest,
+  WebhookResponse,
+  WebhookTransport,
+} from '../../transport.js';
 
 /**
  * Interop with the SDK's own Events client (SEP-3415). Nothing here is
@@ -64,7 +68,16 @@ afterEach(async () => {
 
 const HOOK_URL = 'https://hooks.test/in';
 
-async function boot() {
+async function boot(
+  opts: {
+    ttlMs?: number;
+    /** Stands between the server and the receiver, as the network does. */
+    intercept?: (
+      req: WebhookRequest,
+      forward: () => Promise<WebhookResponse>,
+    ) => Promise<WebhookResponse>;
+  } = {},
+) {
   const events = new EventsClientExtension({
     webhook: {url: HOOK_URL},
     pollIntervalFloorMs: 20,
@@ -74,14 +87,17 @@ async function boot() {
   // No socket: every webhook POST goes straight to the SDK's receiver.
   const transport: WebhookTransport = async req => {
     posts.push(req);
-    const res = await handler(
-      new Request(req.url, {
-        method: 'POST',
-        headers: req.headers,
-        body: req.body,
-      }),
-    );
-    return {status: res.status, body: await res.text()};
+    const forward = async () => {
+      const res = await handler(
+        new Request(req.url, {
+          method: 'POST',
+          headers: req.headers,
+          body: req.body,
+        }),
+      );
+      return {status: res.status, body: await res.text()};
+    };
+    return opts.intercept ? opts.intercept(req, forward) : forward();
   };
 
   const app = new RestApplication({rest: {port: 0, host: '127.0.0.1'}});
@@ -95,7 +111,7 @@ async function boot() {
     // the round trip on a loaded machine. A refresh that lands after the
     // grant ended makes a new subscription with no status, and the test
     // cannot recover from that.
-    events: {defaultTtlMs: 8_000, minTtlMs: 100},
+    events: {defaultTtlMs: opts.ttlMs ?? 8_000, minTtlMs: 100},
   });
   app.service(DocEvents);
   app
@@ -194,5 +210,69 @@ describe('SDK EventsClientExtension against AgentBack (SEP-3415)', () => {
     expect(report.revoked).toBe(1);
     // The signed `terminated` envelope, read by the SDK's own receiver.
     await expect(iterator.next()).rejects.toMatchObject({code: -32024});
+  });
+
+  it('a refresh while the terminated POST is in transit keeps the new subscription open', async () => {
+    // The POST is held on the way, as a slow endpoint or network holds it.
+    let release!: () => void;
+    const held = new Promise<void>(r => (release = r));
+    let inTransit = 0;
+    let settled = 0;
+    const {app, events} = await boot({
+      // A short grant: the SDK refreshes at three quarters of it.
+      ttlMs: 2_000,
+      intercept: async (req, forward) => {
+        if (JSON.parse(req.body).type !== 'terminated') return forward();
+        inTransit++;
+        try {
+          await held;
+          // A real transport drops a request its caller aborted.
+          if (req.signal?.aborted) {
+            throw new DOMException('aborted', 'AbortError');
+          }
+          return await forward();
+        } finally {
+          settled++;
+        }
+      },
+    });
+    const sub = await events.subscribe({
+      name: 'comment.created',
+      arguments: {document_id: 'd1'},
+    });
+    cleanups.push(() => sub.cancel());
+    const iterator = sub[Symbol.asyncIterator]();
+
+    let allowed = false;
+    app.bind(MCPBindings.EVENT_ACCESS_CHECK).to(() => allowed);
+    const emitter = await app.get(MCPBindings.EVENTS);
+    const report = await emitter.emit('comment.created', {
+      document_id: 'd1',
+      comment_id: 'c1',
+    });
+    expect(report.revoked).toBe(1);
+    await vi.waitFor(() => expect(inTransit).toBe(1));
+
+    // Access is back. The SDK's own refresh makes the subscription again,
+    // under the same id, while the old `terminated` POST is still on its way.
+    allowed = true;
+    const store = await app.get(MCPBindings.SUBSCRIPTION_STORE);
+    await vi.waitFor(
+      async () =>
+        expect(await store.listByEvent('comment.created')).toHaveLength(1),
+      {timeout: 5_000},
+    );
+    release();
+    await vi.waitFor(() => expect(settled).toBe(1));
+    // Time for the SDK to act on a `terminated` message, had one arrived.
+    await new Promise(r => setTimeout(r, 100));
+
+    await emitter.emit(
+      'comment.created',
+      {document_id: 'd1', comment_id: 'c2'},
+      {eventId: 'evt_after_refresh'},
+    );
+    const next = await iterator.next();
+    expect(next.value).toMatchObject({eventId: 'evt_after_refresh'});
   });
 });

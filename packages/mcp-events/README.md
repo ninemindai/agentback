@@ -149,7 +149,9 @@ two things differently for a `sep` subscription:
 - sends one signed `{"type": "terminated", "error": …}` POST when a later
   emit finds the subscriber's access revoked. `emit` does not wait for it,
   it is not retried, and it is not sent when the same subscription was made
-  again in the meantime.
+  again in the meantime. A subscribe that lands while the POST is on its way
+  aborts it. `app.stop()` and `uninstall()` cancel every message still
+  queued or on its way.
 
 For every subscription, on both profiles, it records the outcome of each
 attempt through the store's optional `recordDelivery`. Only a `sep` refresh

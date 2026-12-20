@@ -2687,6 +2687,8 @@ export class MCPServer implements Server {
     }
 
     const store = await reqCtx.get(MCPBindings.SUBSCRIPTION_STORE);
+    // Resolved here, so the call after `store.put` has no await before it.
+    const emitter = await reqCtx.get(MCPBindings.EVENTS, {optional: true});
     const cfg = this.eventsConfig;
     const id = await subscriptionId(
       principal,
@@ -2798,6 +2800,10 @@ export class MCPServer implements Server {
         ...(wire === 'sep' ? {wire} : {}),
       };
       await store.put(sub);
+      // SEP-3415: a `terminated` message still owed to this id is for the
+      // grant that ended. It must not reach the receiver now, where it would
+      // end this one.
+      emitter?.cancelTerminations?.(id);
       const result = {id, refreshBefore, cursor: null, truncated: false};
       // SEP-3415: a refresh reports delivery health. Only a store that
       // records outcomes can; without one the field is left out.

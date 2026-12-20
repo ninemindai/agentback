@@ -278,4 +278,13 @@ export interface McpEventEmitter {
    * occurrence over {@link MAX_EVENT_BYTES}.
    */
   emit(name: string, data: unknown, opts?: EmitOptions): Promise<EmitReport>;
+  /**
+   * Cancel `terminated` messages this emitter still has queued or on their
+   * way: every one, or only those for `subscriptionId`. The server calls it
+   * with the id when `events/subscribe` stores a subscription, since a
+   * message still owed to that id is for the grant that ended.
+   * `installMcpEvents` calls it with no id on uninstall. An emitter that
+   * sends no `terminated` messages after `emit` returns can leave it out.
+   */
+  cancelTerminations?(subscriptionId?: string): void;
 }

@@ -16,7 +16,11 @@ import {
   injectable,
   resolveInjectedArguments,
 } from '@agentback/context';
-import {extensionFilter} from '@agentback/core';
+import {
+  asLifeCycleObserver,
+  extensionFilter,
+  type LifeCycleObserver,
+} from '@agentback/core';
 import {ErrorCodes, standardParse} from '@agentback/openapi';
 import {SecurityBindings} from '@agentback/security';
 import {MCP_SERVERS, MCPBindings} from '../keys.js';
@@ -48,6 +52,22 @@ function invalidPayload(message: string, issues?: unknown): Error {
 
 const log = loggers('agentback:mcp:events');
 
+/** One `terminated` message, queued or on its way. */
+interface Termination {
+  /** The subscription the message is for. */
+  readonly id: string;
+  /** Aborted when the message must not go out, or must stop going out. */
+  readonly abandon: AbortController;
+}
+
+/** Resolves when `signal` aborts. Never rejects. */
+function whenAborted(signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal.aborted) return resolve();
+    signal.addEventListener('abort', () => resolve(), {once: true});
+  });
+}
+
 /**
  * The default {@link McpEventEmitter}, bound app-level at
  * `MCPBindings.EVENTS` by `MCPComponent`.
@@ -61,9 +81,16 @@ const log = loggers('agentback:mcp:events');
  * Discovery runs against the app context, so an `@event` must be bound at
  * the app level (`app.service(...)`) to be emittable; a per-session binder's
  * event types are listed to that session but cannot be emitted.
+ *
+ * It is a lifecycle observer: `app.stop()` cancels the `terminated` messages
+ * still queued or on their way, and an emit still running queues none after
+ * it. So none goes out after shutdown and none keeps the process alive. A
+ * restarted app sends again.
  */
-@injectable({scope: BindingScope.SINGLETON})
-export class DefaultMcpEventEmitter implements McpEventEmitter {
+@injectable({scope: BindingScope.SINGLETON}, asLifeCycleObserver)
+export class DefaultMcpEventEmitter
+  implements McpEventEmitter, LifeCycleObserver
+{
   /** Event methods already warned about returning a non-boolean. */
   private readonly warnedNonBoolean = new Set<string>();
   /**
@@ -71,8 +98,8 @@ export class DefaultMcpEventEmitter implements McpEventEmitter {
    * revocation must not open one outbound POST per subscription at once.
    */
   private terminations: Promise<void> = Promise.resolve();
-  /** `terminated` messages queued or in flight. */
-  private pendingTerminations = 0;
+  /** `terminated` messages queued or on their way, each with its own cancel. */
+  private readonly openTerminations = new Set<Termination>();
   /**
    * Past this many, a `terminated` message is dropped. The messages wait on
    * endpoints their subscribers control, so the queue must have a bound.
@@ -83,8 +110,52 @@ export class DefaultMcpEventEmitter implements McpEventEmitter {
    * shipped transports time out sooner; this covers one that never settles.
    */
   private terminateTimeoutMs = 30_000;
+  /**
+   * Between `app.stop()` and the next `app.start()`. An emit that is still
+   * running then revokes as usual and queues no `terminated` message.
+   */
+  private stopped = false;
 
   constructor(@inject.context() private readonly ctx: Context) {}
+
+  /** `terminated` messages queued or on their way. */
+  private get pendingTerminations(): number {
+    return this.openTerminations.size;
+  }
+
+  /**
+   * Cancel `terminated` messages that are queued or on their way: every one,
+   * or only those for `subscriptionId`. A queued message is not sent. One on
+   * its way has its POST aborted and gives up its place in the queue at once.
+   *
+   * Three callers: `app.stop()` (through {@link stop}), the uninstall of the
+   * delivery the messages would go through, and `events/subscribe`, which
+   * cancels the message owed to the id it has just stored. That message is
+   * for the grant that ended, and it would end the new one at the receiver.
+   *
+   * A POST the endpoint has already received cannot be taken back.
+   */
+  cancelTerminations(subscriptionId?: string): void {
+    for (const t of this.openTerminations) {
+      if (subscriptionId === undefined || t.id === subscriptionId) {
+        t.abandon.abort();
+      }
+    }
+  }
+
+  /** Lifecycle: a restarted app sends `terminated` messages again. */
+  start(): void {
+    this.stopped = false;
+  }
+
+  /**
+   * Lifecycle: `app.stop()` cancels every `terminated` message, and an emit
+   * still running queues none after it.
+   */
+  stop(): void {
+    this.stopped = true;
+    this.cancelTerminations();
+  }
 
   async emit(
     name: string,
@@ -184,7 +255,7 @@ export class DefaultMcpEventEmitter implements McpEventEmitter {
             sub.id,
             name,
           );
-          if (sub.wire === 'sep' && delivery?.terminate) {
+          if (sub.wire === 'sep' && delivery?.terminate && !this.stopped) {
             // The envelope is a courtesy, so `emit` does not wait for it:
             // a slow endpoint must not hold the deliveries behind it. The
             // client learns on its next refresh either way.
@@ -196,15 +267,21 @@ export class DefaultMcpEventEmitter implements McpEventEmitter {
               );
               return;
             }
-            this.pendingTerminations++;
+            const termination: Termination = {
+              id: sub.id,
+              abandon: new AbortController(),
+            };
+            this.openTerminations.add(termination);
             // sendTerminated never rejects; the `catch` keeps one bad link
             // from stopping every later message if that changes. The
             // `finally` frees the pending slot.
             this.terminations = this.terminations
-              .then(() => this.sendTerminated(store, delivery, sub))
+              .then(() =>
+                this.sendTerminated(store, delivery, sub, termination.abandon),
+              )
               .catch(() => {})
               .finally(() => {
-                this.pendingTerminations--;
+                this.openTerminations.delete(termination);
               });
           }
           return;
@@ -241,29 +318,35 @@ export class DefaultMcpEventEmitter implements McpEventEmitter {
    * One `terminated` message for a subscription this emit just deleted. The
    * id is derived from the identity, so a refresh can make the subscription
    * again under the same id. When that has happened by the time the message
-   * is due, it is not sent: it would end the new one at the receiver. A
-   * refresh that lands while the POST is in flight is not covered. Never
-   * rejects: a failure is logged.
+   * is due, it is not sent: it would end the new one at the receiver.
+   *
+   * `abandon` covers the two cases that read cannot see. A subscribe that
+   * lands after the read aborts it (`cancelTerminations(id)`), which stops
+   * the message before the POST or aborts the POST on its way. A stop or an
+   * uninstall aborts it too. Every wait here ends when it aborts, so the
+   * queue does not hold the process. A POST the endpoint has already
+   * received cannot be taken back. Never rejects: a failure is logged.
    */
   private async sendTerminated(
     store: SubscriptionStore,
     delivery: EventDelivery,
     sub: EventSubscription,
+    abandon: AbortController,
   ): Promise<void> {
+    const {signal} = abandon;
+    if (signal.aborted) return;
+    const cancelled = whenAborted(signal);
     try {
       // Bounded: a store that never answers must not stop the queue. On a
       // timeout the message is not sent, since the id may be live again.
       const live = await settleWithin(
-        Promise.resolve(store.get(sub.id)),
+        Promise.race([Promise.resolve(store.get(sub.id)), cancelled]),
         STORE_IO_TIMEOUT_MS,
         'store.get',
       );
-      if (live) return;
-      // Aborted on the way out, so a POST this bound abandoned is cancelled
-      // and only one is ever open.
-      const abandon = new AbortController();
-      try {
-        await settleWithin(
+      if (live || signal.aborted) return;
+      await settleWithin(
+        Promise.race([
           Promise.resolve(
             delivery.terminate?.(
               sub,
@@ -272,17 +355,20 @@ export class DefaultMcpEventEmitter implements McpEventEmitter {
                 message: 'Forbidden',
                 data: {reason: 'Access revoked'},
               }),
-              {signal: abandon.signal},
+              {signal},
             ),
           ),
-          this.terminateTimeoutMs,
-          'terminate',
-        );
-      } catch (err) {
-        abandon.abort();
-        throw err;
-      }
+          cancelled,
+        ]),
+        this.terminateTimeoutMs,
+        'terminate',
+      );
     } catch (err) {
+      // Cancelled on purpose: nothing failed.
+      if (signal.aborted) return;
+      // Aborted on the way out, so a POST this bound abandoned is cancelled
+      // and only one is ever open.
+      abandon.abort();
       log.warn(
         'terminated envelope for %s failed: %s',
         sub.id,

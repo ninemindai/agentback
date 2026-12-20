@@ -79,6 +79,14 @@ export async function installMcpEvents(
     yield () => {
       revertOwned(app, bound, displaced as Binding | undefined);
     };
+    // `terminated` messages the emitter still has queued would go out
+    // through this delivery after it is retracted. They are best effort, so
+    // every pending one is cancelled. (`app.stop()` cancels them through the
+    // emitter's own lifecycle hook.)
+    yield async () => {
+      const emitter = await app.get(MCPBindings.EVENTS, {optional: true});
+      emitter?.cancelTerminations?.();
+    };
 
     const worker = delivery.start();
     // Close once, whichever comes first: app.stop() or uninstall().

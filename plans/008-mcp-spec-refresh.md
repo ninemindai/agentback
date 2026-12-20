@@ -1470,17 +1470,36 @@ affected suites (62 files, 980 tests). The evidence tool's verdict is
 `pass`. The report is `.gstack/tmp/qa-reports/run-20261219T233834Z/report.md`
 (not tracked).
 
+An army run of `/review` on PR #94 followed the commit `bd1233c3`: six
+specialists, an edge-case agent and a Codex edge-case pass. The Codex
+structured review was unavailable (quota). It found two blocking defects in
+the `terminated` queue and 23 informational items. First, the queue had no
+stop path: `app.stop()` and the `installMcpEvents` uninstall closed only the
+delivery worker. Second, a refresh that landed while a `terminated` POST was
+on its way was ended at the receiver. Both were then fixed, test first. Each
+queued message has its own cancel (`cancelTerminations(id?)`, optional on the
+emitter port). The emitter is a lifecycle observer, so `app.stop()` cancels
+every message and an emit still running queues none. The uninstall cancels
+every pending message. `events/subscribe` cancels the message owed to the id
+it stores. Six tests were seen to fail before the fix, one of them with the
+SDK's own `EventsClientExtension`. The second defect is narrowed, not closed:
+a POST the endpoint has already received cannot be taken back, and the SDK's
+client acts on it even when its subscribe result arrives later. No reviewer
+other than the author has read this fix. The informational items are not
+built; the ones not already in `TODOS.md` are in the review report of
+2026-12-19.
+
 ## GSTACK REVIEW REPORT
 
-| Review         | Trigger                           | Why                             | Runs | Status      | Findings                                                               |
-| -------------- | --------------------------------- | ------------------------------- | ---- | ----------- | ---------------------------------------------------------------------- |
-| CEO Review     | `/autoplan` (Phase 1)             | Scope & strategy                | 1    | issues_open | 5 proposals, 2 accepted, 1 deferred; 1 User Challenge open             |
-| Outside Review | Codex, three phases               | Independent 2nd opinion         | 3    | completed   | 6 + 9 + 6 findings, all dispositioned                                  |
-| Eng Review     | `plan-eng-review` method, by hand | Architecture & tests (required) | 1    | clean       | 17 issues, 0 critical gaps, all applied to the plan                    |
-| Design Review  | —                                 | UI/UX gaps                      | 0    | skipped     | no UI scope                                                            |
-| DX Review      | `/plan-devex-review`              | Developer experience gaps       | 1    | issues_open | score: 6/10 → 7/10, TTHW: ~15 min → <5 min (estimates)                 |
-| Code Review    | `/review`, five runs              | Pre-landing diff review         | 5    | converged   | 0 critical; 4 informational open in `TODOS.md`                         |
-| Security       | `/cso --code --diff`, 2 + recheck | Static security audit           | 3    | partial     | 1 low finding, fixed; recheck read 27 of 27 files, closure not granted |
+| Review         | Trigger                                   | Why                             | Runs | Status      | Findings                                                                               |
+| -------------- | ----------------------------------------- | ------------------------------- | ---- | ----------- | -------------------------------------------------------------------------------------- |
+| CEO Review     | `/autoplan` (Phase 1)                     | Scope & strategy                | 1    | issues_open | 5 proposals, 2 accepted, 1 deferred; 1 User Challenge open                             |
+| Outside Review | Codex, three phases                       | Independent 2nd opinion         | 3    | completed   | 6 + 9 + 6 findings, all dispositioned                                                  |
+| Eng Review     | `plan-eng-review` method, by hand         | Architecture & tests (required) | 1    | clean       | 17 issues, 0 critical gaps, all applied to the plan                                    |
+| Design Review  | —                                         | UI/UX gaps                      | 0    | skipped     | no UI scope                                                                            |
+| DX Review      | `/plan-devex-review`                      | Developer experience gaps       | 1    | issues_open | score: 6/10 → 7/10, TTHW: ~15 min → <5 min (estimates)                                 |
+| Code Review    | `/review`, five runs and one `--army` run | Pre-landing diff review         | 6    | fixed       | army run: 2 critical, both fixed test first and not re-reviewed; 23 informational open |
+| Security       | `/cso --code --diff`, 2 + recheck         | Static security audit           | 3    | partial     | 1 low finding, fixed; recheck read 27 of 27 files, closure not granted                 |
 
 - **OUTSIDE COVERAGE:** Codex completed in the CEO, DX and Eng phases. The autoplan guard certified nothing after Phase 1; DX and Eng ran standalone.
 - **CROSS-MODEL:** native and Codex agreed on 5 of 6 CEO dimensions, and independently found the capability-conflict bypass and the double `terminate`.
