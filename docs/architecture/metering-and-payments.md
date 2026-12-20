@@ -186,10 +186,16 @@ passes every other payload to the fallback unchanged. To offer Nano, add a
 publishes a send block and presents its hash. `verify` reads the block from a
 node and checks it is a confirmed send of at least the price to `payTo`,
 within `maxTimeoutSeconds`. `settle` claims the hash in a required, durable
-`NanoReplayStore`, so one block pays once. The hash is a bearer proof: whoever
-presents a qualifying recent send first gets the call. See the
-[payments README](../../packages/payments/README.md#nano-xno-beside-usdc) for
-the replay-store rules and the limits.
+`NanoReplayStore`, so one block pays once (`FileNanoReplayStore`, from the
+Node-only `@agentback/payments/fs` subpath, is a locked single-owner file
+store). Without a binding the hash is a bearer proof: whoever presents a
+qualifying recent send first gets the call.
+`nanoRequirement({..., requireBinding: true})` binds the send to one order:
+its representative must be `nanoOrderCommitment(orderId, payTo, amount)`, it
+must pay exactly the price, and the payload must carry the `orderId`, so a
+watcher of `payTo` cannot redeem it. An unknown `extra.binding` is refused. See
+the [payments README](../../packages/payments/README.md#nano-xno-beside-usdc)
+for the replay-store rules and the limits.
 
 ### MPP (pre-authorized sessions)
 
