@@ -18,7 +18,7 @@ import {
   nanoRequirement,
   type NanoBlockInfo,
 } from '../../nano.js';
-import {FileNanoReplayStore} from '../../nano-replay-file.js';
+import {FileNanoReplayStore} from '../../fs/nano-replay-file.js';
 
 const MERCHANT =
   'nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3';

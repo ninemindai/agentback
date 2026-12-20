@@ -28,7 +28,7 @@ vi.mock('node:fs', async importOriginal => {
   };
 });
 
-const {FileNanoReplayStore} = await import('../../nano-replay-file.js');
+const {FileNanoReplayStore} = await import('../../fs/nano-replay-file.js');
 
 const A = 'A'.repeat(64);
 

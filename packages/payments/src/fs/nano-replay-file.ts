@@ -17,7 +17,7 @@ import {
 } from 'node:fs';
 import {hostname} from 'node:os';
 import {dirname} from 'node:path';
-import type {NanoReplayStore} from './nano.js';
+import type {NanoReplayStore} from '../nano.js';
 
 const BLOCK_HASH_RE = /^[0-9A-F]{64}$/;
 
