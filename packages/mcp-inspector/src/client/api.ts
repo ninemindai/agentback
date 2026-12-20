@@ -130,7 +130,16 @@ export interface AnswerBody {
 
 /** A call result that is a question rather than the tool's value. */
 export interface InputRequired {
-  questions: Record<string, {message?: string; requestedSchema?: JsonSchema}>;
+  questions: Record<
+    string,
+    {
+      message?: string;
+      requestedSchema?: JsonSchema;
+      /** A URL question (`elicit.url`): open `url`, there is no form. */
+      mode?: 'url';
+      url?: string;
+    }
+  >;
   requestState?: string;
 }
 

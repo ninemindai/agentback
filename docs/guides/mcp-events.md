@@ -150,8 +150,60 @@ token's `expiresAt`, so the client refreshes with a live credential.
 
 ## What the client sees
 
-The server advertises `capabilities.events: {}` (top-level, where ChatGPT
-looks for it) whenever the app declares an event, on both protocol eras.
+The server advertises the capability in two places whenever the app declares
+an event, on both protocol eras: `capabilities.events: {}` (top-level, where
+ChatGPT looks for it) and
+`capabilities.extensions["io.modelcontextprotocol/events"]: {}` (where the MCP
+Events extension, SEP-3415, puts it). If your app contributes that extension
+key itself, your value is kept.
+
+### Two wire profiles
+
+The extension was standardized after OpenAI documented its webhook subset, and
+the two disagree on details. The server speaks both and picks one **per
+request**:
+
+|                  | `sketch` (default)                           | `sep`                                                                                                                   |
+| ---------------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Who gets it      | every client that does not qualify for `sep` | a **2026-07-28** client that declares `capabilities.extensions["io.modelcontextprotocol/events"]`                       |
+| Error codes      | `-32011` to `-32015`                         | `-32023` NotFound, `-32024` Forbidden, `-32025` ResourceExhausted, `-32026` Unsupported, `-32027` CallbackEndpointError |
+| `webhook-id`     | the `eventId`                                | a random `msg_…` id, the same on every retry of one delivery                                                            |
+| `deliveryStatus` | never sent                                   | on a **refresh**: `{active, lastDeliveryAt, lastError, failedSince?}`                                                   |
+| Access revoked   | the subscription is deleted                  | deleted, and one signed `{"type": "terminated", "error": …}` POST is sent                                               |
+| Rate-limit data  | `{limit, max}`                               | `{limit, max, retryAfterMs}`; the verification limit is named `verification`                                            |
+
+The subscription remembers the profile it was made with; a refresh from the
+other kind of client rewrites it. `sketch` is the default because it is what
+ChatGPT was documented to speak and nobody has tested ChatGPT against `sep`.
+`sep` is tested against the MCP TypeScript SDK's own `EventsClientExtension`.
+
+Three limits of `sep` as built:
+
+- **`terminated` is best effort.** It is sent once and not retried, and
+  `emit` does not wait for it, so a slow endpoint holds nothing back. The
+  messages go out one at a time, each holds its place for 30 s at most (its POST is then cancelled), and
+  past 1,000 pending a message is dropped with a warning. It is
+  not sent when the same subscription was made again before it went out,
+  because it would end the new one at the receiver. A client that misses it
+  learns on its next refresh, which answers Forbidden.
+- **Dedupe on `eventId`, not on `webhook-id`.** The `webhook-id` is the same
+  on every retry of one delivery. A later re-emit of the same `eventId` is a
+  new delivery with a new `webhook-id`. SEP-3415 says the id must not be
+  derived from the `eventId`, and names the `eventId` in the body as the key
+  a receiver dedupes on.
+- **`deliveryStatus` lives in the subscription store.** The in-memory store
+  keeps it per process, so with several instances a refresh reports only what
+  its own instance delivered. A shared store fixes that (below). The status
+  write and read are each bounded at 2 s: a store that does not answer loses
+  the status, never the delivery or the refreshed grant.
+- **`gap` and replay are not built.** `cursor` is always `null`.
+
+On a 2026-07-28 connection the SDK also requires the `Mcp-Name` header on
+`events/subscribe` and `events/unsubscribe`, set to the event name. The SDK
+client sends it. A request without it is refused with `400` / `-32020`
+before it reaches this code.
+
+The examples below show the `sketch` bytes.
 
 ```jsonc
 // events/list →
@@ -210,7 +262,8 @@ app.configure('servers.MCPServer').to({
 | `verificationTtlMs`            | 1 h     | How long a passed verification covers a `(principal, url)`                   |
 | `trustedCallbackOrigins`       | `[]`    | `https` origins treated as verified without a challenge (vetted out of band) |
 
-Errors use the extension's codes: `-32602` (malformed params: non-`https` URL,
+Errors use these codes on the `sketch` profile (the table above maps them for
+`sep`): `-32602` (malformed params: non-`https` URL,
 URL with credentials, a secret that is not `whsec_` + 24–64 bytes, arguments
 that fail `input`), `-32011 {kind: 'event' | 'subscription'}` (unknown or
 scope-hidden event; nothing to unsubscribe), `-32012` (no principal, or
@@ -290,6 +343,35 @@ app
   `@agentback/messaging-bullmq`, which `installMcpEvents` picks up from the
   app — retries then survive a restart. A shared store must enforce the
   per-principal cap itself; the in-process lock covers one process.
+  To report `deliveryStatus` across instances, the store also implements two
+  optional methods. A store without them loses only `deliveryStatus`:
+
+  ```ts
+  class RedisSubscriptionStore implements SubscriptionStore {
+    // …get / put / delete / list as before…
+
+    // Called after every delivery attempt. `at` is taken after the HTTP
+    // exchange; `createdAt` names the subscription the attempt was for.
+    async recordDelivery(id: string, o: DeliveryOutcome): Promise<void> {
+      // In one atomic step (a Lua script): do nothing unless a live
+      // subscription `id` has this `createdAt` and `o.at` is later than the
+      // last `at` applied. Then: on `ok`, set lastDeliveryAt and clear the
+      // failure; otherwise set lastError and keep the first failedSince.
+    }
+
+    async deliveryStatus(
+      id: string,
+    ): Promise<DeliveryStatusRecord | undefined> {
+      // {lastDeliveryAt?, lastError?, failedSince?} in epoch ms, or undefined.
+    }
+  }
+  ```
+
+  The two guards matter. Attempts finish out of order, so a slow failure must
+  not overwrite a later success; and a finished job must not write status for
+  a subscription that was deleted and made again. A rejected `recordDelivery`
+  is logged and never fails the delivery.
+
 - **Edge hosts** have no `node:https`; pass
   `installMcpEvents(app, {transport: fetchTransport(fetch)})`. That transport
   **cannot pin the IP** (the platform resolves the name and exposes no hook),

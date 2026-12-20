@@ -458,6 +458,15 @@ class AskingTools {
   wipe() {
     return {wiped: true};
   }
+
+  @tool('consent')
+  async consent(@inject(MCPBindings.ELICIT) elicit: Elicitor) {
+    await elicit.url('grant', {
+      message: 'Grant access',
+      url: 'https://auth.example.com/consent?state=s1',
+    });
+    return {granted: true};
+  }
 }
 
 describe('mcp-inspector answers elicitation', () => {
@@ -510,6 +519,29 @@ describe('mcp-inspector answers elicitation', () => {
       })
       .expect(200);
     expect(done.body).toEqual({text: 'Hi, Ada (36)'});
+  });
+
+  it('returns a URL question with its link, and continues on accept', async () => {
+    const first = await client
+      .post('/mcp-inspector/api/tools/consent/call')
+      .send({})
+      .expect(200);
+    const q = first.body.inputRequired;
+    // The page needs the mode and the link; a URL question has no form.
+    expect(q.questions.grant).toEqual({
+      message: 'Grant access',
+      mode: 'url',
+      url: 'https://auth.example.com/consent?state=s1',
+    });
+    const done = await client
+      .post('/mcp-inspector/api/tools/consent/answer')
+      .send({
+        arguments: {},
+        requestState: q.requestState,
+        inputResponses: {grant: {action: 'accept'}},
+      })
+      .expect(200);
+    expect(done.body).toEqual({granted: true});
   });
 
   it('reports a declined question as an error', async () => {

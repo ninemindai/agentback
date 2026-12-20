@@ -7,7 +7,13 @@ import {z} from 'zod';
 import {inject} from '@agentback/context';
 import {api, get} from '@agentback/openapi';
 import {RestApplication} from '@agentback/rest';
-import {MCPComponent, mcpServer, tool} from '@agentback/mcp';
+import {
+  MCPBindings,
+  MCPComponent,
+  mcpServer,
+  tool,
+  type Elicitor,
+} from '@agentback/mcp';
 import {authorize} from '@agentback/authorization';
 import {defineRoute} from '@agentback/client';
 import {createTestApp} from '../../test-app.js';
@@ -49,6 +55,38 @@ class FixtureApp extends RestApplication {
     this.service(HybridController);
   }
 }
+
+@mcpServer()
+class AskingTools {
+  @tool('consent')
+  async consent(@inject(MCPBindings.ELICIT) elicit: Elicitor) {
+    await elicit.url('grant', {
+      message: 'Grant access',
+      url: 'https://auth.example.com/consent',
+    });
+    return 'granted';
+  }
+
+  @tool('name')
+  async name(@inject(MCPBindings.ELICIT) elicit: Elicitor) {
+    const {name} = await elicit.ask('who', {
+      message: 'Your name?',
+      standard: z.object({name: z.string()}),
+    });
+    return name;
+  }
+}
+
+class AskingApp extends RestApplication {
+  constructor() {
+    super({});
+    this.component(MCPComponent);
+    this.service(AskingTools);
+  }
+}
+
+const textOf = (r: {content?: unknown}) =>
+  (r.content as {text: string}[])[0]?.text;
 
 const getMsg = defineRoute('GET', '/t/msg/{suffix}', {
   path: MsgPath,
@@ -166,4 +204,62 @@ describe('createTestApp', () => {
       await t.stop();
     }
   });
+
+  describe.each(['legacy', 'modern'] as const)(
+    'mcpElicitUrl (%s era)',
+    mcpEra => {
+      it('answers a URL question', async () => {
+        const seen: {message: string; url: string}[] = [];
+        await using t = await createTestApp(AskingApp, {
+          mcpEra,
+          mcpElicitUrl: req => {
+            seen.push({message: req.message, url: req.url});
+            return {action: 'accept'};
+          },
+        });
+        const r = await t.mcp.callTool({name: 'consent', arguments: {}});
+        expect(textOf(r)).toBe('granted');
+        expect(seen).toEqual([
+          {message: 'Grant access', url: 'https://auth.example.com/consent'},
+        ]);
+      });
+
+      it('alone builds a url-only client: a form cannot be shown', async () => {
+        await using t = await createTestApp(AskingApp, {
+          mcpEra,
+          mcpElicitUrl: () => ({action: 'accept'}),
+        });
+        const r = await t.mcp.callTool({name: 'name', arguments: {}});
+        expect(r.isError).toBe(true);
+        expect(textOf(r)).toContain('capabilities.elicitation.form');
+      });
+
+      it('mcpElicit alone builds a form-only client', async () => {
+        await using t = await createTestApp(AskingApp, {
+          mcpEra,
+          mcpElicit: () => ({action: 'accept', content: {name: 'Ada'}}),
+        });
+        expect(
+          textOf(await t.mcp.callTool({name: 'name', arguments: {}})),
+        ).toBe('Ada');
+        const r = await t.mcp.callTool({name: 'consent', arguments: {}});
+        expect(r.isError).toBe(true);
+        expect(textOf(r)).toContain('capabilities.elicitation.url');
+      });
+
+      it('both options answer both kinds', async () => {
+        await using t = await createTestApp(AskingApp, {
+          mcpEra,
+          mcpElicit: () => ({action: 'accept', content: {name: 'Ada'}}),
+          mcpElicitUrl: () => ({action: 'accept'}),
+        });
+        expect(
+          textOf(await t.mcp.callTool({name: 'name', arguments: {}})),
+        ).toBe('Ada');
+        expect(
+          textOf(await t.mcp.callTool({name: 'consent', arguments: {}})),
+        ).toBe('granted');
+      });
+    },
+  );
 });

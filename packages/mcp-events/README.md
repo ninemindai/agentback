@@ -136,8 +136,36 @@ challenge_failed` — never the endpoint's body, headers or status line.
 - **Payloads are untrusted data** for the receiving agent, like tool results:
   send a summary plus the id a read tool takes, never instructions.
 
+## Two wire profiles
+
+The protocol half (`@agentback/mcp`) picks a profile per request. A
+2026-07-28 client that declares the `io.modelcontextprotocol/events`
+extension gets **`sep`** (SEP-3415); every other client gets **`sketch`**,
+the shape OpenAI documented, with its bytes unchanged. This package does
+two things differently for a `sep` subscription:
+
+- signs with a random `webhook-id` (`msg_event_…`) that stays the same on
+  every retry of one delivery, where `sketch` uses the `eventId`;
+- sends one signed `{"type": "terminated", "error": …}` POST when a later
+  emit finds the subscriber's access revoked. `emit` does not wait for it,
+  it is not retried, and it is not sent when the same subscription was made
+  again in the meantime.
+
+For every subscription, on both profiles, it records the outcome of each
+attempt through the store's optional `recordDelivery`. Only a `sep` refresh
+reports it, as `deliveryStatus`. The write and the read are bounded at 2 s: a
+store that does not answer loses the status, never the delivery or the grant.
+
+A `sep` receiver dedupes on the `eventId` in the body. The `webhook-id` is
+stable across the retries of one delivery, but a later re-emit of the same
+`eventId` is a new delivery with a new `webhook-id`.
+
+The interop test (`sdk-events-client.integration.ts`) runs the MCP TypeScript
+SDK's `EventsClientExtension` against the stateless mount. See the
+[guide](../../docs/guides/mcp-events.md#two-wire-profiles) for the full table.
+
 ## Not built
 
-Poll and push delivery, `gap`/`terminated` envelopes, `deliveryStatus`,
-`v1a` (ed25519) signing, and cursor replay (`cursor` is always `null`) — none
-is in OpenAI's subset. See the proposal's out-of-scope list.
+Poll and push delivery, the `gap` envelope, `v1a` (ed25519) signing, and
+cursor replay (`cursor` is always `null`). Poll and push have a design
+document: [docs/proposals/mcp-events-push.md](../../docs/proposals/mcp-events-push.md).

@@ -51,7 +51,8 @@ export interface RequestClient {
 /**
  * Whether the client declared extension `id`, in `extensions` (the 2026 shape)
  * or `experimental` (where 2025-era hosts put it). A hint for choosing a
- * presentation, never a permission.
+ * presentation, never a permission. It is the loose test; when a spec names
+ * the exact place and member, use {@link declaresExtensionCapability}.
  */
 export function hasClientExtension(
   client: RequestClient | undefined,
@@ -64,6 +65,26 @@ export function hasClientExtension(
   return pick('extensions') || pick('experimental');
 }
 
+/**
+ * Which elicitation modes a client declared, read the way the SDK reads
+ * them: `elicitation.url` is URL mode; `elicitation.form` is form mode; a
+ * bare `elicitation: {}` (neither member) means form only. Use this instead
+ * of testing that `capabilities.elicitation` is present — a client that
+ * declares only `{url: {}}` passes that test and cannot show a form.
+ */
+export function clientElicitModes(
+  client: Pick<RequestClient, 'capabilities'> | undefined,
+): {form: boolean; url: boolean} {
+  const declared = client?.capabilities?.elicitation;
+  if (declared === undefined || declared === null || declared === false) {
+    return {form: false, url: false};
+  }
+  if (typeof declared !== 'object') return {form: true, url: false};
+  const e = declared as {form?: unknown; url?: unknown};
+  const url = e.url !== undefined;
+  return {form: e.form !== undefined || !url, url};
+}
+
 // ---- forms and the elicitor ------------------------------------------------
 
 /**
@@ -71,17 +92,29 @@ export function hasClientExtension(
  *
  * - `standard` is a **flat** Zod object (string, number, integer, boolean or
  *   enum fields): the restricted form every client that can elicit renders.
- * - `extended` is an optional raw JSON Schema sent instead to clients that
- *   declare `openai/elicitation`. It must produce an answer `standard`
- *   accepts — the answer is validated against `standard` either way — and TS
- *   SDK clients drop vendor keys on individual properties (top-level extras
- *   survive), so design it to degrade.
+ * - `extended` is an optional raw JSON Schema for 2026-era clients that
+ *   declare `capabilities.extensions["openai/elicitation"].form`. It travels
+ *   under `_meta["openai/elicitation"].requestedSchema`, beside an empty
+ *   core schema (OpenAI spec 0.3.0); every other client gets `standard`. It
+ *   must produce an answer `standard` accepts — the answer is validated
+ *   against `standard` either way.
  */
 export interface ElicitForm<S extends SchemaLike = SchemaLike> {
   /** What the host shows above the form. */
   message: string;
   standard?: S;
   extended?: Record<string, unknown>;
+}
+
+/**
+ * A request for the user to open a URL: a consent screen, a payment page, a
+ * sign-in. The host shows it to the user; it never reaches the model.
+ */
+export interface ElicitUrl {
+  /** What the host shows next to the link. */
+  message: string;
+  /** `https:`, or `http:` on a loopback host for development. */
+  url: string;
 }
 
 /** The validated answer to an {@link ElicitForm}. */
@@ -109,6 +142,38 @@ export interface Elicitor {
    * cancelled answer throws `AgentError` `elicitation_declined`.
    */
   ask<F extends ElicitForm>(key: string, form: F): Promise<ElicitAnswer<F>>;
+  /**
+   * Ask the user to open `url`, or suspend the call to ask. Resolves when
+   * the user **agrees to open it**; a declined or cancelled answer throws
+   * `AgentError` `elicitation_declined`.
+   *
+   * **Accept does not mean the flow at that URL finished.** The user may
+   * still be on the payment page. So: check for the outcome first, ask only
+   * when it is missing, and after `url` resolves check again and return a
+   * retryable `AgentError` if it is still missing. The accept is remembered
+   * across the rounds of this one call only; a new call asks again unless
+   * your own check finds the outcome.
+   *
+   * The client must declare `capabilities.elicitation.url`; otherwise this
+   * throws `elicitation_unavailable`. Do not fall back to returning the link
+   * as tool output: that shows it to the model.
+   *
+   * Keep `url` the same in every round. The tool body runs again after the
+   * accept, and the accept is stored by key, not by URL: a value made new on
+   * each run (a random `state`) is not the one the user opened. Derive it
+   * from the input or a stored record, not from {@link Elicitor.once}.
+   *
+   * @example
+   *   if (!(await payments.find(orderId))) {
+   *     await elicit.url('pay', {message: 'Pay for the order', url});
+   *     if (!(await payments.find(orderId))) {
+   *       throw new AgentError('Payment not finished yet. Call again.', {
+   *         code: 'payment_pending', status: 409, retryable: true,
+   *       });
+   *     }
+   *   }
+   */
+  url(key: string, request: ElicitUrl): Promise<void>;
   /** Several questions in one round; suspends once for every missing answer. */
   askAll<M extends Record<string, ElicitForm>>(
     forms: M,
@@ -179,8 +244,54 @@ export function isInputRequired(err: unknown): err is InputRequiredSignal {
 }
 
 /** A question waiting for the user, recorded by an ask that suspended. */
-export interface PendingAsk {
-  form: ElicitForm;
+export type PendingAsk =
+  {kind: 'form'; form: ElicitForm} | {kind: 'url'; request: ElicitUrl};
+
+/**
+ * The pending questions as the tool wrote them, for an error message:
+ * `elicit.ask('a', 'b')`, `elicit.url('pay')`, or both joined by "and".
+ */
+export function describePending(pending: Map<string, PendingAsk>): string {
+  const keys = (kind: PendingAsk['kind']) =>
+    [...pending]
+      .filter(([, p]) => p.kind === kind)
+      .map(([k]) => `'${k}'`)
+      .join(', ');
+  const forms = keys('form');
+  const urls = keys('url');
+  return [
+    ...(forms ? [`elicit.ask(${forms})`] : []),
+    ...(urls ? [`elicit.url(${urls})`] : []),
+  ].join(' and ');
+}
+
+/** Throw unless `url` is absolute and `https:` (or `http:` on loopback). */
+function assertElicitUrl(key: string, url: unknown): void {
+  const bad = (why: string): never => {
+    throw new ElicitMisuseError(
+      `elicit.url('${key}'): url ${why} (got ${JSON.stringify(url)}). ` +
+        `Pass an absolute https: URL; http: is allowed on localhost only.`,
+    );
+  };
+  if (typeof url !== 'string' || !url) bad('must be a string');
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(url as string);
+  } catch {
+    bad('must be an absolute URL');
+  }
+  const host = parsed!.hostname;
+  const loopback =
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '127.0.0.1' ||
+    host === '[::1]';
+  if (
+    parsed!.protocol !== 'https:' &&
+    !(parsed!.protocol === 'http:' && loopback)
+  ) {
+    bad('must use https:');
+  }
 }
 
 /**
@@ -246,35 +357,70 @@ export function createElicitSession(
   const memo: Record<string, unknown> = {...replayedMemo};
   const onceKeys = new Set<string>();
 
-  /** The answer for `key`, or `undefined` to record it as pending. */
-  function resolve(key: string, form: ElicitForm): unknown {
+  /** The rules every question shares: no reserved key, one use per key. */
+  function claim(api: 'ask' | 'url', key: string): void {
     if (key === CONFIRM_REQUEST_KEY) {
       throw new ElicitMisuseError(
-        `elicit.ask('${key}'): the '${CONFIRM_REQUEST_KEY}' key is reserved ` +
+        `elicit.${api}('${key}'): the '${CONFIRM_REQUEST_KEY}' key is reserved ` +
           `for confirm: tools — pick another key`,
       );
     }
     if (asked.has(key)) {
       throw new ElicitMisuseError(
-        `elicit.ask('${key}'): asked twice in one call — use a distinct key ` +
+        `elicit.${api}('${key}'): asked twice in one call — use a distinct key ` +
           `per question`,
       );
     }
     asked.add(key);
-    assertFlatForm(key, form);
-    if (key in answers) return answers[key];
+  }
 
+  /** This round's accepted answer to `key`; `undefined` when not answered. */
+  function accepted(key: string): {content?: unknown} | undefined {
     const answer = inputResponse(responses ?? {}, key);
-    if (answer.kind !== 'elicit') {
-      pending.set(key, {form});
-      return undefined;
-    }
+    if (answer.kind !== 'elicit') return undefined;
     if (answer.action !== 'accept') {
       throw new AgentError(
         `The user ${answer.action === 'cancel' ? 'cancelled' : 'declined'} ` +
           `the '${key}' question, so the tool did not finish.`,
         {code: ErrorCodes.ELICITATION_DECLINED, status: 409, retryable: false},
       );
+    }
+    return answer;
+  }
+
+  /** True when the user agreed to open the URL; false records it pending. */
+  function resolveUrl(key: string, request: ElicitUrl): boolean {
+    claim('url', key);
+    if (typeof request?.message !== 'string' || !request.message) {
+      throw new ElicitMisuseError(
+        `elicit.url('${key}'): message must be a non-empty string (got ` +
+          `${JSON.stringify(request?.message)}). Say what the user will do ` +
+          `at the URL.`,
+      );
+    }
+    assertElicitUrl(key, request.url);
+    // An accept sealed into an earlier round: do not ask again.
+    if (answers[key] === true) return true;
+    if (!accepted(key)) {
+      pending.set(key, {kind: 'url', request});
+      return false;
+    }
+    answers[key] = true;
+    return true;
+  }
+
+  /** The answer for `key`, or `undefined` to record it as pending. */
+  function resolve(key: string, form: ElicitForm): unknown {
+    claim('ask', key);
+    assertFlatForm(key, form);
+    // A form answer is an object. `true` is a URL accept sealed under this
+    // key by an earlier round: it is not an answer to a form, so ask.
+    if (key in answers && answers[key] !== true) return answers[key];
+
+    const answer = accepted(key);
+    if (!answer) {
+      pending.set(key, {kind: 'form', form});
+      return undefined;
     }
     let content: unknown = answer.content ?? {};
     if (form.standard) {
@@ -329,6 +475,10 @@ export function createElicitSession(
       if (pending.size) throw new InputRequiredSignal([...pending.keys()]);
       return value as ElicitAnswer<F>;
     },
+    async url(key: string, request: ElicitUrl) {
+      resolveUrl(key, request);
+      if (pending.size) throw new InputRequiredSignal([...pending.keys()]);
+    },
     async askAll<M extends Record<string, ElicitForm>>(forms: M) {
       const out: Record<string, unknown> = {};
       for (const [key, form] of Object.entries(forms)) {
@@ -371,6 +521,9 @@ export const unavailableElicitor: Elicitor = {
   async ask(key) {
     throw elicitationUnavailable(`elicit.ask('${key}')`);
   },
+  async url(key) {
+    throw elicitationUnavailable(`elicit.url('${key}')`);
+  },
   async askAll(forms) {
     throw elicitationUnavailable(
       `elicit.askAll(${Object.keys(forms)
@@ -382,7 +535,12 @@ export const unavailableElicitor: Elicitor = {
 
 /** Why a caller cannot be asked. */
 export type UnavailableCause =
-  'in-process' | 'stateless' | 'no-capability' | 'no-request';
+  | 'in-process'
+  | 'stateless'
+  | 'no-capability'
+  | 'no-form'
+  | 'no-url'
+  | 'no-request';
 
 const UNAVAILABLE_REASONS: Record<UnavailableCause, string> = {
   'in-process':
@@ -394,6 +552,14 @@ const UNAVAILABLE_REASONS: Record<UnavailableCause, string> = {
     "serves 2025 clients statelessly: use protocol: 'legacy', stdio, or a " +
     '2026-07-28 client.',
   'no-capability': 'the client did not declare the elicitation capability.',
+  'no-form':
+    'the client declared capabilities.elicitation.url only, not ' +
+    'capabilities.elicitation.form, so it cannot show a form. Use a client ' +
+    'that supports form elicitation.',
+  'no-url':
+    'the client did not declare capabilities.elicitation.url, so it cannot ' +
+    'be asked to open a URL. Use a client that supports URL elicitation; do ' +
+    'not return the link as tool output, which would show it to the model.',
   'no-request':
     'there is no MCP request here. Inject MCPBindings.ELICIT as a @tool ' +
     "method parameter, not into a constructor or a service: the tool's own " +
@@ -468,29 +634,74 @@ export function randomRequestStateKey(): string {
   return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** Lower a form to the `requestedSchema` the client renders. */
-export function requestedSchemaFor(
+/** The core schema an extended form is sent with: an empty object. */
+const EMPTY_FORM_SCHEMA = {type: 'object', properties: {}} as const;
+
+/**
+ * Whether the client declared `member` of extension `id` under
+ * `capabilities.extensions` — and only there. The strict test, for a spec
+ * that names the exact place and member (OpenAI 0.3.0 requires
+ * `extensions["openai/elicitation"].form`). {@link hasClientExtension} is
+ * the loose one: it also reads `experimental` and asks for no member.
+ */
+export function declaresExtensionCapability(
+  client: Pick<RequestClient, 'capabilities'> | undefined,
+  id: string,
+  member: string,
+): boolean {
+  const extensions = client?.capabilities?.extensions;
+  if (extensions === null || typeof extensions !== 'object') return false;
+  const declared = (extensions as Record<string, unknown>)[id];
+  return (
+    declared !== null &&
+    typeof declared === 'object' &&
+    (declared as Record<string, unknown>)[member] !== undefined
+  );
+}
+
+/**
+ * Lower a form to the `elicitation/create` params the client renders.
+ *
+ * An extended form (OpenAI spec 0.3.0) travels with an **empty** core
+ * `requestedSchema` and the real schema under
+ * `_meta["openai/elicitation"].requestedSchema`, so a client that does not
+ * know the extension never tries to render a schema it cannot.
+ */
+export function elicitParamsFor(
   key: string,
   form: ElicitForm,
   client: RequestClient | undefined,
-): Record<string, unknown> {
-  // Modern era only. On a 2025 connection OpenAI's extended forms travel on
-  // their own method (`openai/elicitation/create`), not the standard
-  // `elicitation/create` the SDK shim sends — so a legacy client gets the
-  // standard form even when it declared the extension.
+): {
+  requestedSchema: Record<string, unknown>;
+  _meta?: Record<string, unknown>;
+} {
+  // 2026 only: on a 2025 connection OpenAI's extended forms travel on their
+  // own method (`openai/elicitation/create`), which the SDK shim does not send.
   if (
     form.extended &&
     client?.era === 'modern' &&
-    hasClientExtension(client, OPENAI_ELICITATION_EXTENSION)
+    declaresExtensionCapability(client, OPENAI_ELICITATION_EXTENSION, 'form')
   ) {
-    return form.extended;
+    return {
+      requestedSchema: {...EMPTY_FORM_SCHEMA, properties: {}},
+      _meta: {
+        [OPENAI_ELICITATION_EXTENSION]: {requestedSchema: form.extended},
+      },
+    };
   }
   if (form.standard) {
-    return schemaToOpenApiSchema(form.standard) as Record<string, unknown>;
+    return {
+      requestedSchema: schemaToOpenApiSchema(form.standard) as Record<
+        string,
+        unknown
+      >,
+    };
   }
   throw new AgentError(
     `The '${key}' question has only an extended form, which needs a ` +
-      `2026-era client declaring '${OPENAI_ELICITATION_EXTENSION}'.`,
+      `2026-era client declaring ` +
+      `capabilities.extensions['${OPENAI_ELICITATION_EXTENSION}'].form. ` +
+      `Add a standard form for every other client.`,
     {code: ErrorCodes.ELICITATION_UNSUPPORTED, status: 422, retryable: false},
   );
 }

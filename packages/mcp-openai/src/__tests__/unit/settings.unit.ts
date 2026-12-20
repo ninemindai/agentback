@@ -3,6 +3,7 @@
 // License text available at https://opensource.org/license/mit/
 
 import {Client, InMemoryTransport} from '@modelcontextprotocol/client';
+import {onLog} from '@agentback/common';
 import {Application} from '@agentback/core';
 import {
   authInfoToPrincipals,
@@ -24,9 +25,13 @@ const Settings = z.object({
 
 @mcpServer()
 class Library {
-  @tool('cad_library')
+  @tool('cad_library', {title: 'Parts library'})
   library() {
     return 'library';
+  }
+  @tool('untitled')
+  untitled() {
+    return 'x';
   }
   @tool('needs_id', {input: z.object({id: z.string()})})
   needsId(_input: {id: string}) {
@@ -113,7 +118,7 @@ describe('installSettings', () => {
           title: 'Display',
           items: [
             {kind: 'property', property: 'units'},
-            {kind: 'tool', tool: 'cad_library', title: 'Browse parts…'},
+            {kind: 'tool', tool: 'cad_library', description: 'Browse'},
           ],
         },
       ],
@@ -139,7 +144,83 @@ describe('installSettings', () => {
     });
     expect(JSON.stringify(res.schema)).not.toContain('default');
     expect(res.values).toEqual({units: 'mm', showGrid: false, zoom: 3});
-    expect(res.layout).toHaveLength(1);
+    // OpenAI 0.3.0: a tool item has no title; the tool's own title shows.
+    expect(res.layout).toEqual([
+      {
+        kind: 'group',
+        title: 'Display',
+        items: [
+          {kind: 'property', property: 'units'},
+          {kind: 'tool', tool: 'cad_library', description: 'Browse'},
+        ],
+      },
+    ]);
+  });
+
+  /** Warnings logged while `fn` runs. */
+  async function warnings(fn: () => Promise<unknown>): Promise<string[]> {
+    const seen: string[] = [];
+    const off = onLog((_ns, _level, args) => {
+      seen.push(args.map(String).join(' | '));
+    });
+    try {
+      await fn();
+    } finally {
+      off();
+    }
+    return seen;
+  }
+  const toolLayout = (item: object) => [
+    {kind: 'group' as const, title: 'G', items: [item as never]},
+  ];
+
+  it('ignores a layout tool title, and says so once', async () => {
+    const {app, server} = await boot();
+    const seen = await warnings(() =>
+      installSettings(app, {
+        schema: Settings,
+        store: new InMemorySettingsStore(),
+        layout: toolLayout({kind: 'tool', tool: 'cad_library', title: 'Go'}),
+      }),
+    );
+    expect(
+      seen.filter(m => m.includes('passes title, which OpenAI 0.3.0 removed')),
+    ).toHaveLength(1);
+    const res = (await server.callTool(
+      'settings_read',
+      {},
+      {principal: alice},
+    )) as {layout: {items: object[]}[]};
+    expect(res.layout[0].items).toEqual([{kind: 'tool', tool: 'cad_library'}]);
+  });
+
+  it('warns at start() only when the layout tool has no title of its own', async () => {
+    const titled = await boot();
+    const quiet = await warnings(async () => {
+      await installSettings(titled.app, {
+        schema: Settings,
+        store: new InMemorySettingsStore(),
+        layout: toolLayout({kind: 'tool', tool: 'cad_library'}),
+      });
+      await titled.app.start();
+    });
+    await titled.app.stop();
+    expect(quiet.filter(m => m.includes('has no title'))).toEqual([]);
+    expect(quiet.filter(m => m.includes('passes title'))).toEqual([]);
+
+    const bare = await boot();
+    const loud = await warnings(async () => {
+      await installSettings(bare.app, {
+        schema: Settings,
+        store: new InMemorySettingsStore(),
+        layout: toolLayout({kind: 'tool', tool: 'untitled'}),
+      });
+      await bare.app.start();
+    });
+    await bare.app.stop();
+    const hit = loud.filter(m => m.includes('has no title'));
+    expect(hit).toHaveLength(1);
+    expect(hit[0]).toContain('untitled');
   });
 
   it('keeps each verified user in their own bucket', async () => {
@@ -465,6 +546,7 @@ describe('installSettings', () => {
     await installed.uninstall();
     expect(server.listTools().map(t => t.meta.name)).toEqual([
       'cad_library',
+      'untitled',
       'needs_id',
     ]);
     expect(server.advertisedCapabilities()).toEqual({});

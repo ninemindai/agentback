@@ -71,7 +71,11 @@ export interface SettingsGroup<K extends string = string> {
         kind: 'tool';
         /** A tool on this server that accepts `{}`; checked at `start()`. */
         tool: string;
-        title: string;
+        /**
+         * @deprecated OpenAI 0.3.0 removed it: the button shows the tool's
+         * own `title`. Ignored and never emitted; set `title` on `@tool`.
+         */
+        title?: string;
         description?: string;
       }
   )[];
@@ -224,7 +228,7 @@ function settingsJsonSchema(schema: AnyZodObject): {
  *   });
  *   await installSettings(app, {schema: Settings, store: new RedisSettingsStore(redis)});
  *
- * @experimental Tracks OpenAI's MCP extensions spec (0.1.x).
+ * @experimental Tracks OpenAI's MCP extensions spec (0.3.0).
  */
 export async function installSettings<S extends AnyZodObject>(
   app: Application,
@@ -261,6 +265,7 @@ export async function installSettings<S extends AnyZodObject>(
   // Rebuilt from the known keys only: ChatGPT's layout schema is strict, so
   // an extra key would make the whole read result invalid.
   const seen = new Set<string>();
+  let layoutTitlePassed = false;
   const layout: SettingsGroup[] = (options.layout ?? []).map(group => {
     if (group?.kind !== 'group') {
       throw new Error("layout items are {kind: 'group'}");
@@ -279,10 +284,10 @@ export async function installSettings<S extends AnyZodObject>(
           return {kind: 'property', property: item.property};
         }
         if (item.kind === 'tool') {
+          if (item.title !== undefined) layoutTitlePassed = true;
           return {
             kind: 'tool',
             tool: nonBlank(item.tool, 'layout tool'),
-            title: nonBlank(item.title, 'layout tool title'),
             ...(item.description !== undefined
               ? {description: String(item.description)}
               : {}),
@@ -294,6 +299,14 @@ export async function installSettings<S extends AnyZodObject>(
       }),
     };
   });
+
+  if (layoutTitlePassed) {
+    warn(
+      "installSettings: a layout {kind: 'tool'} item passes title, which " +
+        "OpenAI 0.3.0 removed — it is ignored. The button shows the tool's " +
+        'own title; set title on @tool and delete it from the layout.',
+    );
+  }
 
   const defaults = schema.parse({}) as Record<string, unknown>;
   const fields = Object.fromEntries(
@@ -426,6 +439,15 @@ export async function installSettings<S extends AnyZodObject>(
             throw new Error(
               `installSettings: layout tool '${item.tool}' must accept {} — ` +
                 `the settings page calls it with no arguments`,
+            );
+          }
+          if (!t.meta.title) {
+            warn(
+              "installSettings: layout tool '%s' has no title — ChatGPT " +
+                "labels the settings button with the tool's title. Set " +
+                "title on @tool('%s').",
+              item.tool,
+              item.tool,
             );
           }
         }

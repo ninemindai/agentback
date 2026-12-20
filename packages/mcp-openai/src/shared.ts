@@ -3,14 +3,19 @@
 // License text available at https://opensource.org/license/mit/
 
 import type {Icon} from '@modelcontextprotocol/server';
-import {loggers} from '@agentback/common';
+import {loggers, notifyLogHooksAlways} from '@agentback/common';
 import {standardParse, type SchemaLike} from '@agentback/openapi';
 
 const log = loggers('agentback:mcp-openai');
 
-/** Log a warning under `agentback:mcp-openai:warn`. */
+/**
+ * Log a warning under `agentback:mcp-openai:warn`. A registered `onLog` hook
+ * gets it whether or not that namespace is enabled: these warnings name a
+ * setting ChatGPT ignores, and an operator's sink should see them.
+ */
 export function warn(format: string, ...args: unknown[]): void {
   log.warn(format, ...args);
+  notifyLogHooksAlways(log.warn, [format, ...args]);
 }
 
 /** `_meta` key for OpenAI's tool UI metadata (entrypoints, display modes). */
@@ -19,6 +24,8 @@ export const OPENAI_UI_META_KEY = 'openai/ui';
 export const OPENAI_EXTENSIONS_META_KEY = 'openai/extensions';
 /** Request `_meta` key ChatGPT sets on a file-entrypoint tool call. */
 export const OPENAI_RESOURCE_META_KEY = 'openai/resource';
+/** Capability id for composer at-mention search. */
+export const OPENAI_MENTIONS_CAPABILITY = 'openai/mentions';
 /** Capability id for structured settings. */
 export const OPENAI_SETTINGS_CAPABILITY = 'openai/settings';
 

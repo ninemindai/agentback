@@ -305,6 +305,47 @@ describe('MCP Events over Streamable HTTP (stateless default)', () => {
     });
   });
 
+  it('a 2026-era events/subscribe needs the Mcp-Name header (SDK 2.6.0, SEP-3415)', async () => {
+    const {mcpUrl} = await boot();
+    const post = (extraHeaders: Record<string, string>) =>
+      fetch(mcpUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-method': 'events/subscribe',
+          'mcp-protocol-version': '2026-07-28',
+          ...extraHeaders,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'events/subscribe',
+          params: {
+            name: 'comment.created',
+            arguments: {document_id: 'd1'},
+            delivery: {
+              url: 'https://hooks.test/in',
+              secret: generateWebhookSecret(),
+            },
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientInfo': {name: 'raw', version: '0'},
+              'io.modelcontextprotocol/clientCapabilities': {},
+            },
+          },
+        }),
+      });
+    // Refused by the SDK's header rung, before our handler runs.
+    const missing = await post({});
+    expect(missing.status).toBe(400);
+    expect(await jsonRpcError(missing)).toMatchObject({code: -32020});
+    // With the header the request reaches our handler, which refuses the
+    // anonymous caller with the extension's own code.
+    const present = await post({'mcp-name': 'comment.created'});
+    expect(await jsonRpcError(present)).toMatchObject({code: -32012});
+  });
+
   it('hides scoped events from, and refuses subscriptions by, an anonymous caller', async () => {
     const {mcpUrl} = await boot();
     const hook = await receiver();
@@ -362,8 +403,10 @@ describe('MCP Events over Streamable HTTP (stateless default)', () => {
   });
 });
 
-/** The JSON-RPC `result` of a POST answered as JSON or as one SSE event. */
-async function jsonRpcResult(res: Response): Promise<unknown> {
+/** The JSON-RPC message of a POST answered as JSON or as one SSE event. */
+async function jsonRpcMessage(
+  res: Response,
+): Promise<{result?: unknown; error?: unknown}> {
   const text = await res.text();
   const json = text.trimStart().startsWith('{')
     ? text
@@ -371,5 +414,13 @@ async function jsonRpcResult(res: Response): Promise<unknown> {
         .split('\n')
         .find(l => l.startsWith('data:'))!
         .slice('data:'.length);
-  return (JSON.parse(json) as {result: unknown}).result;
+  return JSON.parse(json) as {result?: unknown; error?: unknown};
+}
+
+async function jsonRpcResult(res: Response): Promise<unknown> {
+  return (await jsonRpcMessage(res)).result;
+}
+
+async function jsonRpcError(res: Response): Promise<unknown> {
+  return (await jsonRpcMessage(res)).error;
 }

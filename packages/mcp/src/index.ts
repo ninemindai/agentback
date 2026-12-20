@@ -25,6 +25,18 @@ export {
 } from './events/subscriptions.js';
 export type {EventBinding, EventListEntry} from './events/registry.js';
 export {
+  EVENTS_EXTENSION_ID,
+  STORE_IO_TIMEOUT_MS,
+  SepEventErrorCodes,
+  eventsWireFor,
+  settleWithin,
+  toWireDeliveryStatus,
+  toWireError,
+  type DeliveryStatusRecord,
+  type EventsWire,
+  type WireEventError,
+} from './events/wire.js';
+export {
   resourceFragment,
   toolFragment,
   type JsonValue,
@@ -44,12 +56,15 @@ export {
 } from './resource-content.js';
 export {
   ElicitMisuseError,
+  clientElicitModes,
+  declaresExtensionCapability,
   hasClientExtension,
   isInputRequired,
   InputRequiredSignal,
   OPENAI_ELICITATION_EXTENSION,
   type ElicitAnswer,
   type ElicitForm,
+  type ElicitUrl,
   type Elicitor,
   type RequestClient,
 } from './elicit.js';

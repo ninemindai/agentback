@@ -420,7 +420,99 @@ subscribe on A, emit on B, unsubscribe on A stops B. **The proposal (§3.4)
 deferred this to "when a multi-instance deployment needs it"; the review
 flagged it as the user's call, so confirm before scheduling.**
 
+### Follow-ups from plan 008 (MCP spec refresh, 2026-12)
+
+- **X2 — exact-bytes check against a second SEP-3415 implementation.** The
+  `sep` profile is tested against the TypeScript SDK's client only. When
+  another client exists (the Python SDK, or ChatGPT), run the same flow.
+- **When `sketch` can go.** Remove the `sketch` profile, and the top-level
+  `capabilities.events`, once (a) a ChatGPT acceptance pass shows it speaks
+  `sep`, or (b) OpenAI's Events page drops the top-level capability. Until
+  then it is the default.
+- **Three readings of OpenAI 0.3.0 to confirm in ChatGPT**: the "earlier
+  protocol version MUST use `openai/elicitation/create`" sentence applies to
+  extended forms only; `_meta` goes on the embedded request's `params`; a
+  group object has `properties` and no title.
+- **Emitter: refresh racing a revocation.** An emit that finds access revoked
+  deletes the subscription; a refresh that lands between the check and the
+  delete is deleted with it. It predates plan 008. A compare-and-delete on
+  `createdAt` in the store port would close it.
+  Since the 2026-12-19 review the `terminated` message is skipped when the
+  id is live again, so a refresh that lands after the delete is no longer
+  ended at the receiver. The delete itself still acts on an old snapshot.
+- **Review 2026-12-19, recorded and not built.**
+  - `createdAt` is the only generation mark. A delete and a re-subscribe in
+    one millisecond let an old attempt write status for the new subscription.
+    A generation counter in the store port would close it.
+  - The wire profile is last writer wins on one subscription id (documented).
+    A `sketch` refresh of a `sep` subscription changes the `webhook-id` style
+    and stops the `terminated` message.
+  - The Events extension key is advertised when an event is declared, also
+    with no `EVENT_DELIVERY` bound. Subscribe then answers Unsupported. The
+    top-level `sketch` key has always done the same.
+  - `buildServer` reads the events registry three times per request
+    (`servedEvents`). Pass one result down.
+  - Every delivery attempt writes status, also for a `sketch` subscription
+    that never reports it. Kept, so a later `sep` refresh has history.
+  - The deep-link pattern check accepts a public-suffix wildcard
+    (`https://*.co.uk/*`) and hex IP forms. A public-suffix list is a new
+    dependency.
+  - `terminated` messages are strictly serial. One revoked principal with
+    100 subscriptions on a dead endpoint delays every later message by up to
+    100 transport timeouts.
+  - The test "a failing envelope does not fail the emit" also passes with
+    the envelope awaited; it does not check the warning.
+  - `installMentions` hand-writes its rollback. Port it to `installSteps`.
+  - `queue.cancel(jobId)` during a POST reports `retry` through
+    `onDeliveryResult`, and no final outcome follows. It predates plan 008.
+    The comment on the abort check in `delivery.ts` also names a server stop
+    and the worker's clock; today only `cancel` reaches that check.
+  - `resourcePath` answers 404 or 403 by existence for a path under a symlink
+    that sits inside a root and points out of it. No content is returned.
+    Resolve the parent before the existence check, or answer both the same.
+  - A subscriber that `EVENT_ACCESS_CHECK` denies can subscribe again, since
+    `events/subscribe` does not consult that hook. Each emit then revokes it.
+  - The request-state subject prefers the client id, which the users of one
+    host app share. No way to get another user's envelope is known.
+- **Final review passes 2026-12-20, open and not built.** None is critical.
+  - A URL accept is stored by key, not by URL (`elicit.ts`). The guide, the
+    `Elicitor.url` JSDoc and the `hello-console` comment say to keep the URL
+    stable. Sealing a hash of the URL and asking again when it differs would
+    enforce it; that changes the envelope, so it needs its own design.
+  - `registerEventsOn` calls `registerCapabilities({events: {}})` with no
+    `isConnected()` guard (`mcp.server.ts`). An app that connects `sdkServer`
+    itself and then calls `start()` gets the SDK's "after connecting" error.
+    Older than plan 008 (the same line is at `dd8f466b`).
+  - `settleWithin` overlaps `resolvePromiseWithTimeout` in `@agentback/common`
+    (which does not clear its timer on a rejection). Keep one, in `common`.
+  - Webhook verification budgets are keyed by the URL's host, port included
+    (`delivery.ts`). Another port or hostname gets a fresh budget. It
+    predates plan 008. Key the budget by the resolved address.
+  - The inspector opens a remote server's OAuth `authorizationUrl` with
+    `window.open` and no protocol check (`ConnectBar.tsx`). Whether the SDK
+    refuses a non-http(s) endpoint is not verified. Check the protocol first.
+  - A 2025 session that declares `elicitation` with an unknown member only
+    gets the SDK's own error for a form ask, not `elicitation_unavailable`.
+  - The misuse message for an ask after a stream tool's first `yield` names
+    `elicit.ask(...)` also when the call was `elicit.url(...)`.
+  - A store whose `recordDelivery` never answers costs each attempt 2 s. A
+    short pause on status writes after a timeout would keep throughput.
+  - `terminated` messages are not tracked by `app.stop()`, and a refresh that
+    lands while one is in flight is still ended at the receiver.
+  - `annotations.lastModified` checks the ISO 8601 shape, not the calendar:
+    `'2026-02-30'` becomes 2 March.
+- **`mcp-host` cannot relay a URL question.** The gateway declares
+  `elicitation: {form: {}}` upstream. Relaying `elicitation.url` needs the
+  downstream client's modes at connect time.
+- No `agentback update` advisory is needed for the `mcp-openai` 0.3.0
+  removals or the `Mcp-Name` rule: `mcp-openai`, `mcp-events` and elicitation
+  have not been in a tagged release (checked against `v0.13.0`).
+
 ### Suspend failing subscriptions; report `deliveryStatus` — P2, M
+
+**Partly done in plan 008:** `deliveryStatus` (`active`, `lastDeliveryAt`,
+`lastError`, `failedSince`) is reported on a `sep` refresh. Suspension is not
+built, so `active` is always `true`.
 
 One subscriber with tarpit endpoints occupies worker slots for `timeoutMs` per
 attempt (measured: a healthy subscriber waited ~2× the timeout behind 16 slow

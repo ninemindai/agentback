@@ -6,6 +6,7 @@ import {mkdtemp, mkdir, symlink, writeFile, realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Application, Context} from '@agentback/core';
+import {onLog} from '@agentback/common';
 import {
   appResource,
   MCPBindings,
@@ -18,14 +19,18 @@ import {describe, expect, it} from 'vitest';
 import {z} from 'zod';
 import {
   choiceField,
+  deepLinkEntrypoint,
+  DeepLinkEntrypointIn,
   displayModes,
   fileEntrypoint,
   FileEntrypointIn,
   globalEntrypoint,
+  installMentions,
   mentionSearch,
   MentionSearchIn,
   MentionSearchOut,
   openaiForm,
+  openaiResourceUi,
   openaiUi,
   resourceField,
   resourcePath,
@@ -78,12 +83,7 @@ describe('entrypoint fragments', () => {
         ui: UI,
         extend: [
           openaiUi({
-            entrypoints: [
-              {type: 'global'},
-              {type: 'thread'},
-              {type: 'settings', searchTerms: ['parts']},
-            ],
-            preferredModelDisplayMode: 'fullscreen',
+            entrypoints: [{type: 'global'}, {type: 'thread'}],
           }),
         ],
       })
@@ -94,12 +94,7 @@ describe('entrypoint fragments', () => {
     const server = await listEntry(Library);
     const [t] = server.listTools();
     expect(t.meta.meta?.['openai/ui']).toEqual({
-      entrypoints: [
-        {type: 'global'},
-        {type: 'thread'},
-        {type: 'settings', searchTerms: ['parts']},
-      ],
-      preferredModelDisplayMode: 'fullscreen',
+      entrypoints: [{type: 'global'}, {type: 'thread'}],
     });
   });
 
@@ -109,7 +104,7 @@ describe('entrypoint fragments', () => {
     ).toMatch(/link one with ui: \{resourceUri\}/);
   });
 
-  it('requires the input to accept {} for global/thread/settings', () => {
+  it('requires the input to accept {} for global and thread', () => {
     expect(
       decorate(
         applyTool('t', {
@@ -158,31 +153,200 @@ describe('entrypoint fragments', () => {
     );
   });
 
-  it('refuses duplicate entrypoint types and a bad quick action', () => {
+  it('refuses duplicate entrypoint types', () => {
     expect(() =>
       openaiUi({entrypoints: [{type: 'global'}, {type: 'global'}]}),
     ).toThrow(/more than one 'global'/);
-    expect(() =>
-      globalEntrypoint({
-        quickAction: {
-          title: 'New part',
-          icons: [],
-          target: {type: 'tool', name: 'new_part'},
-        },
-      }),
-    ).toThrow(/at least one icon/);
   });
 
   it('tells you to combine entrypoints in one openaiUi', () => {
+    const message = decorate(
+      applyTool('t', {
+        ui: UI,
+        icons: [ICON],
+        extend: [globalEntrypoint(), threadEntrypoint()],
+      }),
+    );
+    expect(message).toMatch(/openai\/ui' is set twice/);
+    expect(message).toContain('openaiUi({entrypoints: [...]})');
+  });
+
+  // Removed by OpenAI's SDKs (0.2.0, 0.3.0). A caller that still passes one
+  // gets the replacement, not metadata ChatGPT ignores.
+  it.each([
+    [
+      'the settings entrypoint',
+      {entrypoints: [{type: 'settings'}]},
+      "openaiUi: entrypoints[0] type 'settings' was removed in OpenAI 0.2.0; declare settings with installSettings()",
+    ],
+    [
+      'quickAction',
+      {entrypoints: [{type: 'global', quickAction: {title: 'New'}}]},
+      'openaiUi: entrypoints[0].quickAction was removed in OpenAI 0.3.0; there is no replacement',
+    ],
+    [
+      'preferredModelDisplayMode',
+      {preferredModelDisplayMode: 'fullscreen'},
+      'openaiUi: preferredModelDisplayMode was removed in OpenAI 0.3.0; set display modes on the resource with openaiResourceUi({displayModes})',
+    ],
+  ])('refuses %s with its replacement', (_name, options, message) => {
+    expect(() => openaiUi(options as never)).toThrow(message);
+  });
+});
+
+describe('deep-link entrypoint', () => {
+  it('emits the entrypoint and accepts DeepLinkEntrypointIn', async () => {
+    @mcpServer()
+    class Docs {
+      @tool('open_doc', {
+        icons: [ICON],
+        ui: UI,
+        input: DeepLinkEntrypointIn,
+        extend: [
+          deepLinkEntrypoint({
+            patterns: [
+              'https://docs.example.com/doc/*',
+              'https://*.example.com/*',
+              'http://example.com:8080/x',
+            ],
+          }),
+        ],
+      })
+      open(_input: z.infer<typeof DeepLinkEntrypointIn>) {
+        return 'ok';
+      }
+    }
+    const server = await listEntry(Docs);
+    expect(server.listTools()[0].meta.meta?.['openai/ui']).toEqual({
+      entrypoints: [
+        {
+          type: 'deepLink',
+          patterns: [
+            'https://docs.example.com/doc/*',
+            'https://*.example.com/*',
+            'http://example.com:8080/x',
+          ],
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ['ftp://example.com/x', 'must start with http:// or https://'],
+    ['example.com/x', 'must start with http:// or https://'],
+    ['https://localhost/x', 'must use a fully qualified hostname'],
+    [
+      'https://docs.*.example.com/x',
+      "may use a wildcard only as a leading '*.' label",
+    ],
+    ['https://*/x', "may use a wildcard only as a leading '*.' label"],
+    ['https://192.168.1.4/x', 'must name a hostname, not an IP address'],
+    ['https://[::1]/x', 'must name a hostname, not an IP address'],
+    ['https://user@example.com/x', 'must name a hostname, not an IP address'],
+    [42, 'must be a string'],
+  ])('refuses the pattern %j', (pattern, constraint) => {
+    expect(() => deepLinkEntrypoint({patterns: [pattern as never]})).toThrow(
+      `openaiUi: entrypoints[0].patterns[0] ${constraint}`,
+    );
+    // The fixed shape: the value, then the correction.
+    expect(() => deepLinkEntrypoint({patterns: [pattern as never]})).toThrow(
+      `(got ${JSON.stringify(pattern)}). Use a pattern like 'https://docs.example.com/doc/*'`,
+    );
+  });
+
+  it('needs at least one pattern', () => {
+    expect(() => deepLinkEntrypoint({patterns: []})).toThrow(
+      'openaiUi: entrypoints[0].patterns must be a non-empty array (got []). Pass at least one URL pattern',
+    );
+  });
+
+  it('accepts an input that allows only the declared origin', () => {
+    const DocsOnly = z.object({
+      url: z.string().startsWith('https://docs.example.com/'),
+    });
     expect(
       decorate(
         applyTool('t', {
           ui: UI,
           icons: [ICON],
-          extend: [globalEntrypoint(), threadEntrypoint()],
+          input: DocsOnly,
+          extend: [
+            deepLinkEntrypoint({patterns: ['https://docs.example.com/doc/*']}),
+          ],
         }),
       ),
-    ).toMatch(/openai\/ui' is set twice/);
+    ).toBeUndefined();
+  });
+
+  it('refuses an input that allows one declared origin of two', () => {
+    expect(
+      decorate(
+        applyTool('t', {
+          ui: UI,
+          icons: [ICON],
+          input: z.object({
+            url: z.string().startsWith('https://docs.example.com/'),
+          }),
+          extend: [
+            deepLinkEntrypoint({
+              patterns: [
+                'https://docs.example.com/doc/*',
+                'https://wiki.example.com/*',
+              ],
+            }),
+          ],
+        }),
+      ),
+    ).toMatch(/deepLink entrypoint is opened with \{url\}/);
+  });
+
+  it('checks every pattern, also when one origin is example.com', () => {
+    expect(
+      decorate(
+        applyTool('t', {
+          ui: UI,
+          icons: [ICON],
+          input: z.object({
+            url: z.string().startsWith('https://example.com/'),
+          }),
+          extend: [
+            deepLinkEntrypoint({
+              patterns: [
+                'https://example.com/doc/*',
+                'https://wiki.example.com/*',
+              ],
+            }),
+          ],
+        }),
+      ),
+    ).toMatch(/deepLink entrypoint is opened with \{url\}/);
+  });
+
+  it('requires the input to accept {url}, not {}', () => {
+    const extend = [deepLinkEntrypoint({patterns: ['https://example.com/*']})];
+    expect(
+      decorate(
+        applyTool('t', {
+          ui: UI,
+          icons: [ICON],
+          input: z.object({id: z.string()}),
+          extend,
+        }),
+      ),
+    ).toMatch(
+      /deepLink entrypoint is opened with \{url\}.*DeepLinkEntrypointIn/,
+    );
+    // {} is not required: a deep link is never opened without its URL.
+    expect(
+      decorate(
+        applyTool('t', {
+          ui: UI,
+          icons: [ICON],
+          input: DeepLinkEntrypointIn,
+          extend,
+        }),
+      ),
+    ).toBeUndefined();
   });
 });
 
@@ -208,6 +372,17 @@ describe('mentionSearch', () => {
     expect(t.meta.annotations?.readOnlyHint).toBe(true);
   });
 
+  it('accepts resource links only', () => {
+    const link = {type: 'resource_link', uri: 'bits://p/1', name: 'p1'};
+    expect(MentionSearchOut.safeParse({items: [link]}).success).toBe(true);
+    // OpenAI 0.3.0 dropped the app-resource item.
+    expect(
+      MentionSearchOut.safeParse({
+        items: [{type: 'resource', resourceUri: 'ui://bits/p', title: 'P'}],
+      }).success,
+    ).toBe(false);
+  });
+
   it('checks the input and output shapes', () => {
     expect(
       decorate(
@@ -222,21 +397,149 @@ describe('mentionSearch', () => {
   });
 });
 
-describe('displayModes', () => {
-  it('emits openai/ui on the content item', async () => {
+describe('installMentions', () => {
+  @mcpServer()
+  class Parts {
+    @tool('search_parts', {
+      input: MentionSearchIn,
+      output: MentionSearchOut,
+      extend: [mentionSearch()],
+    })
+    search(_input: z.infer<typeof MentionSearchIn>) {
+      return {items: []};
+    }
+
+    @tool('plain')
+    plain() {
+      return 'x';
+    }
+  }
+
+  async function boot() {
+    const app = new Application();
+    app.component(MCPComponent);
+    app.configure('servers.MCPServer').to({transports: {stdio: false}});
+    app.service(Parts);
+    const server = await app.get<MCPServer>('servers.MCPServer');
+    return {app, server};
+  }
+
+  it('contributes openai/mentions under extensions and experimental', async () => {
+    const {app, server} = await boot();
+    await installMentions(app, {
+      searchTool: 'search_parts',
+      searchHint: 'parts',
+    });
+    const cap = {searchTool: 'search_parts', searchHint: 'parts'};
+    expect(server.advertisedCapabilities()).toEqual({
+      extensions: {'openai/mentions': cap},
+      experimental: {'openai/mentions': cap},
+    });
+    await app.start();
+    await app.stop();
+  });
+
+  it('uninstall() takes the capability and the start check away', async () => {
+    const {app, server} = await boot();
+    // A tool name that would fail start(): the check must be gone too.
+    const installed = await installMentions(app, {searchTool: 'search_part'});
+    expect(server.advertisedCapabilities().extensions).toEqual({
+      'openai/mentions': {searchTool: 'search_part'},
+    });
+    await installed.uninstall();
+    await installed.uninstall();
+    expect(server.advertisedCapabilities().extensions).toBeUndefined();
+    await app.start();
+    await app.stop();
+  });
+
+  it('leaves searchHint out when it is not given', async () => {
+    const {app, server} = await boot();
+    await installMentions(app, {searchTool: 'search_parts'});
+    expect(server.advertisedCapabilities().extensions).toEqual({
+      'openai/mentions': {searchTool: 'search_parts'},
+    });
+  });
+
+  it('fails start() for an unknown tool, listing the registered ones', async () => {
+    const {app} = await boot();
+    await installMentions(app, {searchTool: 'search_part'});
+    await expect(app.start()).rejects.toThrow(
+      "installMentions(app): searchTool must name a registered tool (got 'search_part'). Registered tools: 'search_parts', 'plain'.",
+    );
+  });
+
+  it('fails start() for a tool without the mentionSearch() fragment', async () => {
+    const {app} = await boot();
+    await installMentions(app, {searchTool: 'plain'});
+    await expect(app.start()).rejects.toThrow(
+      "installMentions(app): searchTool must carry the mentionSearch() fragment (got 'plain', which does not). Add extend: [mentionSearch()] to @tool('plain').",
+    );
+  });
+
+  it('checks at once when installed after start(), leaving nothing behind', async () => {
+    const {app, server} = await boot();
+    await app.start();
+    await expect(installMentions(app, {searchTool: 'nope'})).rejects.toThrow(
+      /must name a registered tool \(got 'nope'\)/,
+    );
+    expect(server.advertisedCapabilities()).toEqual({});
+    await app.stop();
+  });
+
+  it('refuses a blank tool name or hint', async () => {
+    const {app} = await boot();
+    await expect(installMentions(app, {searchTool: ' '})).rejects.toThrow(
+      /searchTool must be a non-blank string/,
+    );
+    await expect(
+      installMentions(app, {searchTool: 'search_parts', searchHint: ''}),
+    ).rejects.toThrow(/searchHint must be a non-blank string/);
+  });
+});
+
+describe('openaiResourceUi and displayModes', () => {
+  async function readMeta(fragment: ReturnType<typeof openaiResourceUi>) {
     @mcpServer()
     class W {
-      @appResource('ui://bits/library', {
-        extend: [displayModes({preferred: 'fullscreen'})],
-      })
+      @appResource('ui://bits/library', {extend: [fragment]})
       w() {
         return '<html></html>';
       }
     }
     const server = await listEntry(W);
     const {contents} = await server.readResource('w');
-    expect(contents[0]._meta?.['openai/ui']).toEqual({
+    return contents[0]._meta?.['openai/ui'];
+  }
+
+  it('displayModes emits openai/ui on the content item', async () => {
+    expect(await readMeta(displayModes({preferred: 'fullscreen'}))).toEqual({
       preferredDisplayMode: 'fullscreen',
+    });
+  });
+
+  it('emits permissions alone, as empty objects', async () => {
+    expect(
+      await readMeta(
+        openaiResourceUi({
+          permissions: {loopbackNetwork: true, localNetwork: false},
+        }),
+      ),
+    ).toEqual({permissions: {loopbackNetwork: {}}});
+  });
+
+  it('emits display modes and permissions in one object', async () => {
+    expect(
+      await readMeta(
+        openaiResourceUi({
+          displayModes: {preferred: 'inline', available: ['inline']},
+          permissions: {localNetwork: true, loopbackNetwork: true},
+        }),
+      ),
+    ).toEqual({
+      availableDisplayModes: ['inline'],
+      preferredDisplayMode: 'inline',
+      permissions: {localNetwork: {}, loopbackNetwork: {}},
     });
   });
 
@@ -246,6 +549,63 @@ describe('displayModes', () => {
       displayModes({preferred: 'fullscreen', available: ['inline']}),
     ).toThrow(/not among available/);
     expect(() => displayModes({})).toThrow();
+  });
+
+  it('refuses an unknown permission, a non-boolean, and nothing at all', () => {
+    expect(() =>
+      openaiResourceUi({permissions: {camera: true} as never}),
+    ).toThrow(
+      'openaiResourceUi: permissions.camera is not an OpenAI permission (got "camera"). Use localNetwork or loopbackNetwork',
+    );
+    expect(() =>
+      openaiResourceUi({permissions: {localNetwork: {} as never}}),
+    ).toThrow(
+      'openaiResourceUi: permissions.localNetwork must be a boolean (got {}). Pass true to request it.',
+    );
+    expect(() => openaiResourceUi({})).toThrow(
+      'set displayModes, permissions, or both',
+    );
+    expect(() =>
+      openaiResourceUi({permissions: {localNetwork: false}}),
+    ).toThrow('set displayModes, permissions, or both');
+  });
+
+  it('names openaiResourceUi when a resource gets two openai/ui fragments', () => {
+    let message: string | undefined;
+    try {
+      class W {
+        w() {
+          return '';
+        }
+      }
+      appResource('ui://bits/library', {
+        extend: [
+          displayModes({preferred: 'inline'}),
+          openaiResourceUi({permissions: {localNetwork: true}}),
+        ],
+      })(W.prototype, 'w', Object.getOwnPropertyDescriptor(W.prototype, 'w')!);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toMatch(/openai\/ui' is set twice/);
+    expect(message).toContain('openaiResourceUi({displayModes, permissions})');
+  });
+});
+
+describe('entrypoint icon advice', () => {
+  it('warns, without failing, when an entrypoint tool has no icons', () => {
+    const seen: string[] = [];
+    const off = onLog((_ns, _level, args) => {
+      seen.push(String(args[0]));
+    });
+    try {
+      expect(
+        decorate(applyTool('t', {ui: UI, extend: [globalEntrypoint()]})),
+      ).toBeUndefined();
+    } finally {
+      off();
+    }
+    expect(seen.some(m => m.includes('has no icons'))).toBe(true);
   });
 });
 
@@ -338,6 +698,113 @@ describe('forms', () => {
       }),
     ).toThrow(/https URL/);
     expect(() => openaiForm({}, {required: ['x']})).toThrow(/not a field/);
+  });
+});
+
+describe('form groups and accept options', () => {
+  const fields = {
+    first: textField({title: 'First name'}),
+    last: textField({title: 'Last name'}),
+    note: textField({title: 'Note'}),
+    mode: choiceField({
+      options: [
+        {const: 'once', title: 'Allow once'},
+        {const: 'always', title: 'Always allow'},
+      ],
+    }),
+    tags: choiceField({
+      multiple: true,
+      options: [{const: 'a', title: 'A'}],
+    }),
+  };
+
+  it('emits both keys on a valid form', () => {
+    const form = openaiForm(fields, {
+      required: ['first', 'mode'],
+      groups: [{properties: ['first', 'last']}, {properties: ['note']}],
+      acceptOptions: 'mode',
+    });
+    expect(form['x-openai-groups']).toEqual([
+      {properties: ['first', 'last']},
+      {properties: ['note']},
+    ]);
+    expect(form['x-openai-accept-options-property']).toBe('mode');
+    expect(form.required).toEqual(['first', 'mode']);
+  });
+
+  it('emits neither key when neither option is given', () => {
+    const form = openaiForm(fields);
+    expect(form).not.toHaveProperty('x-openai-groups');
+    expect(form).not.toHaveProperty('x-openai-accept-options-property');
+  });
+
+  it('accepts a plain enum field as the accept options', () => {
+    expect(
+      openaiForm(
+        {mode: {type: 'string', enum: ['once', 'always']}},
+        {acceptOptions: 'mode'},
+      )['x-openai-accept-options-property'],
+    ).toBe('mode');
+  });
+
+  const FIELDS = 'Fields: first, last, note, mode, tags.';
+  it.each([
+    [
+      'an empty groups array',
+      {groups: []},
+      'openaiForm: groups must be a non-empty array (got []). Pass at least one {properties: [...]} or leave groups out.',
+    ],
+    [
+      'an empty group',
+      {groups: [{properties: []}]},
+      `openaiForm: groups[0].properties must be a non-empty array of field names (got []). ${FIELDS}`,
+    ],
+    [
+      'an unknown field in a group',
+      {groups: [{properties: ['first']}, {properties: ['nope']}]},
+      `openaiForm: groups[1].properties must name fields of the form (got "nope"). ${FIELDS}`,
+    ],
+    [
+      'a field in two groups',
+      {groups: [{properties: ['first']}, {properties: ['last', 'first']}]},
+      'openaiForm: groups[1].properties must not repeat a field that is already in a group (got "first"). Put each field in one group.',
+    ],
+    [
+      'a field twice in one group',
+      {groups: [{properties: ['first', 'first']}]},
+      'openaiForm: groups[0].properties must not repeat a field that is already in a group (got "first"). Put each field in one group.',
+    ],
+    [
+      'the accept-options field in a group',
+      {groups: [{properties: ['first', 'mode']}], acceptOptions: 'mode'},
+      'openaiForm: groups[0].properties must not include the acceptOptions field (got "mode"). Its options are the accept actions, not an input in a step.',
+    ],
+    [
+      'an unknown accept-options field',
+      {acceptOptions: 'nope'},
+      `openaiForm: acceptOptions must name a field of the form (got "nope"). ${FIELDS}`,
+    ],
+    [
+      'a text field as accept options',
+      {acceptOptions: 'first'},
+      'openaiForm: acceptOptions must name a single-choice field with at least one option (got "first"). Build it with choiceField({options: [...]}) and no multiple.',
+    ],
+    [
+      'a multi-select as accept options',
+      {acceptOptions: 'tags'},
+      'openaiForm: acceptOptions must name a single-choice field with at least one option (got "tags").',
+    ],
+  ])('refuses %s', (_name, options, message) => {
+    expect(() => openaiForm(fields, options as never)).toThrow(message);
+  });
+
+  it.each([
+    ['an enum with no options', {type: 'string', enum: []}],
+    ['a non-string enum', {type: 'integer', enum: [1, 2]}],
+  ])('refuses %s as accept options', (_name, schema) => {
+    expect(() =>
+      openaiForm({mode: schema as never}, {acceptOptions: 'mode'}),
+    ).toThrow(/single-choice field with at least one option/);
   });
 });
 

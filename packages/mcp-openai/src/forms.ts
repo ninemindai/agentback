@@ -7,8 +7,9 @@ import type {JsonValue} from '@agentback/mcp';
 import {assertImageIcon, nonBlank} from './shared.js';
 
 // OpenAI form elicitation (spec "OpenAI Form Elicitation"): the JSON Schema
-// a 2026-era client declaring `openai/elicitation` renders with richer
-// controls. These builders produce the `extended` half of `elicit.ask` —
+// a 2026-era client declaring `extensions["openai/elicitation"].form`
+// renders with richer controls. It travels under
+// `_meta["openai/elicitation"].requestedSchema` (spec 0.3.0). These builders produce the `extended` half of `elicit.ask` —
 // `standard` stays the Zod form every other client gets, and the answer is
 // validated against `standard` either way, so make it accept what the
 // extended form submits (e.g. a URI string for a resource field).
@@ -223,9 +224,53 @@ export function resourceField(
   );
 }
 
+/** Options of {@link openaiForm}. */
+export interface OpenAIFormOptions {
+  required?: string[];
+  /**
+   * Steps (`x-openai-groups`): each group is one step, in order, listing its
+   * field names in display order. Fields in no group appear together in a
+   * final step.
+   */
+  groups?: {properties: string[]}[];
+  /**
+   * A field whose options become the form's accept actions
+   * (`x-openai-accept-options-property`), e.g. "Allow once" / "Always
+   * allow". It must be a single choice — `choiceField` without `multiple` —
+   * and must be in no group.
+   */
+  acceptOptions?: string;
+}
+
+function formError(
+  field: string,
+  constraint: string,
+  got: unknown,
+  fix: string,
+) {
+  return new Error(
+    `openaiForm: ${field} ${constraint} (got ${JSON.stringify(got)}). ${fix}`,
+  );
+}
+
+/** True for MCP's SingleSelectEnumSchema with at least one option. */
+function isSingleSelect(schema: JsonValue | undefined): boolean {
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
+    return false;
+  }
+  if (schema.type !== 'string') return false;
+  const options = schema.oneOf ?? schema.enum;
+  return Array.isArray(options) && options.length > 0;
+}
+
 /**
  * Assemble an OpenAI form — the `extended` of `elicit.ask`. Plain JSON
  * Schema fields are accepted too, for anything the helpers don't cover.
+ *
+ * `groups` and `acceptOptions` are checked here, because ChatGPT rejects the
+ * whole form when one is invalid: a group is non-empty and names existing
+ * fields, a field is in at most one group, and the accept-options field is a
+ * single choice that is in no group.
  *
  * @example
  *   await elicit.ask('part', {
@@ -234,11 +279,11 @@ export function resourceField(
  *     extended: openaiForm({part: resourceField({options: parts})}, {required: ['part']}),
  *   });
  *
- * @experimental Tracks OpenAI's MCP extensions spec (0.1.x).
+ * @experimental Tracks OpenAI's MCP extensions spec (0.3.0).
  */
 export function openaiForm(
   properties: Record<string, OpenAIFormField | Record<string, JsonValue>>,
-  options: {required?: string[]} = {},
+  options: OpenAIFormOptions = {},
 ): Record<string, unknown> {
   const out: Record<string, JsonValue> = {};
   for (const [k, v] of Object.entries(properties)) {
@@ -251,9 +296,84 @@ export function openaiForm(
     if (!Object.hasOwn(out, r))
       throw new Error(`openaiForm: required '${r}' is not a field`);
   }
+  const fields = Object.keys(out).join(', ');
+  const accept = options.acceptOptions;
+  if (accept !== undefined) {
+    if (typeof accept !== 'string' || !Object.hasOwn(out, accept)) {
+      throw formError(
+        'acceptOptions',
+        'must name a field of the form',
+        accept,
+        `Fields: ${fields}.`,
+      );
+    }
+    if (!isSingleSelect(out[accept])) {
+      throw formError(
+        'acceptOptions',
+        'must name a single-choice field with at least one option',
+        accept,
+        'Build it with choiceField({options: [...]}) and no multiple.',
+      );
+    }
+  }
+  let groups: {properties: string[]}[] | undefined;
+  if (options.groups !== undefined) {
+    if (!Array.isArray(options.groups) || options.groups.length === 0) {
+      throw formError(
+        'groups',
+        'must be a non-empty array',
+        options.groups,
+        'Pass at least one {properties: [...]} or leave groups out.',
+      );
+    }
+    const grouped = new Set<string>();
+    groups = options.groups.map((g, i) => {
+      const at = `groups[${i}].properties`;
+      if (!Array.isArray(g?.properties) || g.properties.length === 0) {
+        throw formError(
+          at,
+          'must be a non-empty array of field names',
+          g?.properties,
+          `Fields: ${fields}.`,
+        );
+      }
+      for (const name of g.properties) {
+        if (typeof name !== 'string' || !Object.hasOwn(out, name)) {
+          throw formError(
+            at,
+            'must name fields of the form',
+            name,
+            `Fields: ${fields}.`,
+          );
+        }
+        if (name === accept) {
+          throw formError(
+            at,
+            'must not include the acceptOptions field',
+            name,
+            'Its options are the accept actions, not an input in a step.',
+          );
+        }
+        if (grouped.has(name)) {
+          throw formError(
+            at,
+            'must not repeat a field that is already in a group',
+            name,
+            'Put each field in one group.',
+          );
+        }
+        grouped.add(name);
+      }
+      return {properties: [...g.properties]};
+    });
+  }
   return {
     type: 'object',
     properties: out,
     ...(options.required?.length ? {required: [...options.required]} : {}),
+    ...(groups ? {'x-openai-groups': groups} : {}),
+    ...(accept !== undefined
+      ? {'x-openai-accept-options-property': accept}
+      : {}),
   };
 }

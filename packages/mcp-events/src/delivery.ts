@@ -8,6 +8,8 @@ import {
   MAX_EVENT_BYTES,
   McpEventError,
   McpEventErrorCodes,
+  STORE_IO_TIMEOUT_MS,
+  settleWithin,
   type CallbackFailureReason,
   type EventDelivery,
   type EventOccurrence,
@@ -50,6 +52,12 @@ export const WEBHOOK_DELIVERY_QUEUE = defineQueue(
     subscriptionId: z.string(),
     eventId: z.string(),
     body: z.string(),
+    /**
+     * SEP-3415 only: the `webhook-id`, drawn once at enqueue so every retry
+     * of this delivery carries the same one. Absent on the sketch profile,
+     * where the `webhook-id` is the `eventId`.
+     */
+    messageId: z.string().optional(),
   }),
 );
 
@@ -134,7 +142,9 @@ class RetryableDeliveryError extends Error {}
  * a `:` — so a re-emit of an event still pending for a subscription is not
  * queued twice. Finished jobs are removed (`removeOnComplete`/`removeOnFail`),
  * so the queue never accumulates bodies; a re-emit after completion is
- * delivered again with the same `webhook-id`, which receivers dedupe on.
+ * delivered again. On `sketch` it carries the same `webhook-id`, which
+ * receivers dedupe on; on `sep` it carries a new one, so receivers dedupe
+ * on the `eventId` in the body.
  * With a durable queue, retries also survive a restart. Each attempt:
  *
  * 1. re-reads the subscription — gone (unsubscribed or expired, or deleted
@@ -142,7 +152,9 @@ class RetryableDeliveryError extends Error {}
  *    past `refreshBefore`;
  * 2. signs the stored body with a **fresh** `webhook-timestamp` (receivers
  *    reject stale ones) under the current secret, plus the previous one
- *    during a rotation grace window — the `webhook-id` stays the `eventId`;
+ *    during a rotation grace window — the `webhook-id` stays the same for
+ *    every attempt of one job: the `eventId` on `sketch`, a random
+ *    `msg_event_…` id drawn at enqueue on `sep`;
  * 3. POSTs through the IP-pinned transport. `2xx` is done; `410`, `413` and
  *    a redirect (never followed, so a retry cannot change it) are final;
  *    anything else is retried until `attempts` run out.
@@ -291,7 +303,14 @@ export class WebhookEventDelivery implements EventDelivery {
     }
     await this.queue.enqueue(
       WEBHOOK_DELIVERY_QUEUE,
-      {subscriptionId: sub.id, eventId: occurrence.eventId, body},
+      {
+        subscriptionId: sub.id,
+        eventId: occurrence.eventId,
+        body,
+        ...(sub.wire === 'sep'
+          ? {messageId: `msg_event_${randomToken(16)}`}
+          : {}),
+      },
       {
         jobId: await deliveryJobId(sub.id, occurrence.eventId),
         attempts: this.opts.attempts,
@@ -302,9 +321,38 @@ export class WebhookEventDelivery implements EventDelivery {
     );
   }
 
+  /**
+   * SEP-3415: tell the endpoint its subscription has ended. One signed
+   * `{"type":"terminated","error":…}` POST with a control message id, sent
+   * with the secrets the (already deleted) subscription held. Not retried.
+   */
+  async terminate(
+    sub: EventSubscription,
+    error: {code: number; message: string; data?: Record<string, unknown>},
+    opts?: {signal?: AbortSignal},
+  ): Promise<void> {
+    const secrets = [sub.secret];
+    if (sub.previousSecret && sub.previousSecret.until > this.opts.now()) {
+      secrets.push(sub.previousSecret.secret);
+    }
+    const res = await this.transport(
+      await this.signed(
+        sub.url,
+        sub.id,
+        `msg_terminated_${randomToken(16)}`,
+        secrets,
+        JSON.stringify({type: 'terminated', error}),
+        opts?.signal,
+      ),
+    );
+    if (res.status < 200 || res.status > 299) {
+      throw new Error(`the endpoint answered ${res.status}`);
+    }
+  }
+
   /** One delivery attempt (the queue's processor). */
   async attempt(job: JobContext<WebhookDeliveryJob>): Promise<void> {
-    const {subscriptionId, eventId, body} = job.data;
+    const {subscriptionId, eventId, body, messageId} = job.data;
     const attempt = job.attempt + 1;
     const report = (
       r: Omit<DeliveryResult, 'subscriptionId' | 'eventId' | 'attempt'>,
@@ -324,7 +372,34 @@ export class WebhookEventDelivery implements EventDelivery {
         log.warn('onDeliveryResult threw: %s', (err as Error).message);
       }
     };
-    const sub = await (await this.store()).get(subscriptionId);
+    const store = await this.store();
+    const sub = await store.get(subscriptionId);
+    // Delivery status, for a store that keeps it. `at` is read after the
+    // exchange, and `createdAt` names the subscription this attempt read,
+    // so a slow attempt cannot write over a later result or a later
+    // subscription. A store failure must not fail the delivery.
+    const record = async (ok: boolean, reason?: DeliveryResult['reason']) => {
+      if (!sub || !store.recordDelivery) return;
+      try {
+        // Bounded: a store that never answers must not hold this worker.
+        await settleWithin(
+          store.recordDelivery(sub.id, {
+            at: this.opts.now(),
+            createdAt: sub.createdAt,
+            ok,
+            ...(reason ? {reason} : {}),
+          }),
+          STORE_IO_TIMEOUT_MS,
+          'recordDelivery',
+        );
+      } catch (err) {
+        log.warn(
+          'recordDelivery for %s failed: %s',
+          sub.id,
+          (err as Error).message,
+        );
+      }
+    };
     if (!sub) {
       log.debug(
         'subscription %s is gone; dropping %s',
@@ -343,11 +418,20 @@ export class WebhookEventDelivery implements EventDelivery {
     let status: number;
     try {
       const res = await this.transport(
-        await this.signed(sub.url, sub.id, eventId, secrets, body, job.signal),
+        await this.signed(
+          sub.url,
+          sub.id,
+          messageId ?? eventId,
+          secrets,
+          body,
+          job.signal,
+        ),
       );
       status = res.status;
     } catch (err) {
       const reason = err instanceof TransportError ? err.reason : 'error';
+      // An abort (today: a queue `cancel`) is ours, not the endpoint's: it must not show as a failure in `deliveryStatus`.
+      if (!job.signal?.aborted) await record(false, reason);
       log.warn(
         'delivery %s to %s failed (%s), attempt %d',
         eventId,
@@ -359,9 +443,11 @@ export class WebhookEventDelivery implements EventDelivery {
       throw new RetryableDeliveryError(reason, {cause: err});
     }
     if (status >= 200 && status <= 299) {
+      await record(true);
       report({outcome: 'delivered', status});
       return;
     }
+    await record(false, statusReason(status));
     if (status === 410 || status === 413 || (status >= 300 && status <= 399)) {
       log.info(
         'delivery %s to %s refused with %d; not retried',
@@ -415,14 +501,24 @@ export class WebhookEventDelivery implements EventDelivery {
   private assertBudget(key: string, max: number, limit: string): void {
     const now = this.opts.now();
     const recent = (this.verifyLog.get(key) ?? []).filter(
-      t => t > now - 60_000,
+      t => t > now - VERIFY_WINDOW_MS,
     );
     this.verifyLog.set(key, recent);
     if (recent.length >= max) {
       throw new McpEventError(
         McpEventErrorCodes.ResourceExhausted,
         'Too many endpoint verifications; retry later',
-        {limit, max},
+        // `retryAfterMs`: when the oldest counted attempt leaves the window.
+        // Only the SEP-3415 profile puts it on the wire.
+        // With a budget of 0 nothing was counted: the whole window.
+        {
+          limit,
+          max,
+          retryAfterMs: Math.max(
+            0,
+            (recent[0] ?? now) + VERIFY_WINDOW_MS - now,
+          ),
+        },
       );
     }
   }
@@ -435,7 +531,9 @@ export class WebhookEventDelivery implements EventDelivery {
     // Bound the map: forget keys with no entry in the last minute.
     if (this.verifyLog.size > 1_000) {
       for (const [k, times] of this.verifyLog) {
-        if (!times.some(t => t > now - 60_000)) this.verifyLog.delete(k);
+        if (!times.some(t => t > now - VERIFY_WINDOW_MS)) {
+          this.verifyLog.delete(k);
+        }
       }
     }
   }
@@ -459,6 +557,9 @@ export async function deliveryJobId(
     .join('')
     .slice(0, 40)}`;
 }
+
+/** The window the endpoint-verification budgets count over. */
+const VERIFY_WINDOW_MS = 60_000;
 
 function randomToken(bytes: number): string {
   return [...crypto.getRandomValues(new Uint8Array(bytes))]

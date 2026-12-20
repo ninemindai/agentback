@@ -68,13 +68,43 @@ P1-7 phase 3 ([proposal](../proposals/host-extensions.md) §6–8). Typed
 adapters for OpenAI's MCP extensions, built only on `@agentback/mcp`'s generic
 seams:
 
-- `openaiUi` / `globalEntrypoint` / `threadEntrypoint` / `settingsEntrypoint` /
-  `fileEntrypoint`, `mentionSearch()` and `displayModes()`, each checked when
-  the decorator runs.
+- `openaiUi` / `globalEntrypoint` / `threadEntrypoint` / `fileEntrypoint` /
+  `deepLinkEntrypoint`, `mentionSearch()`, `displayModes()` and
+  `openaiResourceUi({displayModes, permissions})`, each checked when the
+  decorator runs.
 - `openaiForm` with `textField` / `choiceField` / `resourceField`, for
-  `elicit.ask`'s `extended` form.
+  `elicit.ask`'s `extended` form. `groups` splits a form into steps and
+  `acceptOptions` turns one choice field into the accept buttons.
+- `installMentions(app, {searchTool, searchHint?})` advertises the
+  `openai/mentions` capability and checks the tool at `start()`.
 - `resourcePath()`, which confines `_meta["openai/resource"].path`.
 - `installSettings()`: structured settings keyed per verified user.
+
+The package tracks OpenAI's MCP extensions spec **0.3.0** (commit `8ffe0f6`).
+It was written against 0.1.x and updated before its first release. If you
+built on it from `main`, four things changed:
+
+| Before                                                  | Now                                                                   |
+| ------------------------------------------------------- | --------------------------------------------------------------------- |
+| `settingsEntrypoint()` / `{type: 'settings'}`           | `installSettings(app, {schema, store, layout})`                       |
+| a mention item `{type: 'resource', resourceUri, title}` | a resource link `{type: 'resource_link', uri, name, title?}`          |
+| `openaiUi({preferredModelDisplayMode})`                 | `openaiResourceUi({displayModes: {preferred}})` on the `@appResource` |
+| `globalEntrypoint({quickAction})`                       | delete it; OpenAI removed quick actions with no replacement           |
+
+The first, third and fourth fail at decoration with the replacement named;
+`settingsEntrypoint` and `MentionResource` fail at import. Three changes
+compile and behave differently:
+
+- A settings layout `{kind: 'tool', title}` no longer shows `title`. ChatGPT
+  shows the tool's own title. Passing `title` logs one warning; a layout tool
+  with no title of its own logs one at `start()`.
+- An `openai/ui` resource that sets no `available` display modes now opens
+  fullscreen first in ChatGPT.
+- The `extended` form needs `extensions["openai/elicitation"].form` (see
+  Behaviour changes).
+
+Nobody has run these against ChatGPT. The README's "What is verified" table
+says what each claim rests on.
 
 Also new:
 
@@ -111,6 +141,63 @@ continues it; an `AgentError` from the inspector API now keeps its own status
 instead of becoming 400), and the
 error codes `elicitation_unavailable` / `elicitation_unsupported` /
 `elicitation_declined`.
+
+### Ask the user to open a URL — `elicit.url` (`@agentback/mcp`, experimental)
+
+`await elicit.url(key, {message, url})` asks the client to open a page:
+OAuth consent, a payment, a credential the server must not see. The link goes
+to the client and never into the tool result, so the model does not see it.
+It resolves when the user accepts and throws `elicitation_declined` when they
+do not.
+
+Accepting means "I agree to open it", not "the page finished". The pattern is:
+look the outcome up, ask only when it is missing, look it up again, and fail
+with a retryable `AgentError` when it is still missing. `examples/hello-console`
+has a tool that does this and a five-step walk-through with no credentials.
+
+- The URL must be absolute `https:`; `http:` is allowed on loopback only.
+- The client must declare `capabilities.elicitation.url`. A client that
+  declares only forms gets `elicitation_unavailable`, and the message names
+  the missing path. The same now holds the other way: a client that declares
+  only `url` cannot be shown a form, and a `confirm:` tool falls back to its
+  token dance for it. `clientElicitModes(client)` reads the two modes.
+- A 2026 client is asked through `input_required`; a 2025 session or stdio
+  client through the SDK's `elicitation/create`.
+- `mcp-inspector` shows the link and answers it. `createTestApp({mcpElicitUrl})`
+  answers it in tests; with only `mcpElicit` the test client declares forms
+  only, and with only `mcpElicitUrl` URLs only.
+- Not available through `@agentback/mcp-host`: the gateway declares forms only.
+
+### Resource annotations — `@agentback/mcp`
+
+`@resource` and `@appResource` take `annotations: {audience?, priority?,
+lastModified?}`, emitted on the `resources/list` entry. `audience` is
+`'user'` and/or `'assistant'`, `priority` a number from 0 to 1, and
+`lastModified` a `Date` or an ISO 8601 string (other date formats are refused,
+because `Date` reads them in the server's timezone). Each is checked when the
+decorator is applied. They are hints for a client's ranking and display,
+never access control.
+
+### MCP Events — `@agentback/mcp`, `@agentback/mcp-events` (new, experimental)
+
+`@event(name, {input, payload})` on an `@mcpServer` class declares an event
+type, `MCPBindings.EVENTS` emits, and `installMcpEvents` delivers signed
+webhooks ([guide](../guides/mcp-events.md)). The server speaks two wire
+profiles and picks one per request:
+
+- **`sep`** — the MCP Events extension (SEP-3415, `io.modelcontextprotocol/events`),
+  for a 2026-07-28 client that declares the extension. Standard error codes
+  (`-32023` to `-32027`), a random `webhook-id` that stays the same across
+  retries, `deliveryStatus` on a refresh, and a signed `terminated` message
+  when access is revoked (sent after `emit` returns, never retried). A
+  receiver dedupes on the body's `eventId`. Tested against the SDK's own
+  `EventsClientExtension`.
+- **`sketch`** — the earlier shape OpenAI documented, for every other client.
+  This is the default and its bytes are unchanged.
+
+The capability is advertised in both places. Only webhook delivery is built;
+poll and push are a design document
+([proposal](../proposals/mcp-events-push.md)).
 
 ### Typed turn, actor and run ids on usage events — `@agentback/metering`, `@agentback/agents`, `@agentback/model-gateway`
 
@@ -174,6 +261,29 @@ callers. With `--console` the step points at the MCP inspector in `/console`.
   custom `EventStore` as `<sessionId>/<streamId>`.
 
 ## ⚠️ Behaviour changes
+
+- **MCP TypeScript SDK 2.6.0.** `@modelcontextprotocol/server` and `/client`
+  move to `^2.6.0`, `/node` to `^2.1.3`, `/express` to `^2.0.3`. One rule
+  comes with it: a **2026-07-28** request for a method that names something
+  must carry the `Mcp-Name` header, and that now covers `events/subscribe`
+  and `events/unsubscribe` (the event name). A request without it answers
+  `400` / `-32020`. 2025-era clients are not affected, and the SDK client
+  sends the header itself. Nobody has tested ChatGPT against this. Rollback:
+  `protocol: 'legacy'`.
+- **An `extended` form now travels under `_meta`, and needs `.form`.** For a
+  2026 client that declares `capabilities.extensions["openai/elicitation"].form`,
+  the core `requestedSchema` is an empty object and the real schema is in
+  `params._meta["openai/elicitation"].requestedSchema` (OpenAI 0.3.0). A
+  client that declares `openai/elicitation` without `.form`, or only under
+  `experimental`, now gets the `standard` form.
+- **A bare `elicitation` capability no longer means "any question".** A
+  client that declares only `elicitation: {url: {}}` used to be shown forms
+  and native `confirm:` prompts it cannot render. It now gets
+  `elicitation_unavailable` for a form and the token dance for `confirm:`.
+- **`createTestApp({mcpElicit})` declares `elicitation: {form: {}}`**, where
+  it declared `elicitation: {}`. Both mean forms only.
+- **`mcp-openai` warnings reach `onLog` hooks** whether or not the
+  `agentback:mcp-openai:warn` namespace is enabled.
 
 - **`MCPServer.buildServer({listChanged})` defaults to `false`.** A server
   built without it no longer advertises list-change notifications; pass `true`

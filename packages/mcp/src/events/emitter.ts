@@ -22,14 +22,18 @@ import {SecurityBindings} from '@agentback/security';
 import {MCP_SERVERS, MCPBindings} from '../keys.js';
 import {
   MAX_EVENT_BYTES,
+  McpEventErrorCodes,
   type EmitOptions,
   type EmitReport,
+  type EventDelivery,
   type EventOccurrence,
   type EventSubscription,
   type McpEventEmitter,
+  type SubscriptionStore,
 } from './ports.js';
 import {servedEvents, type EventBinding} from './registry.js';
 import {subscriberProfile} from './subscriptions.js';
+import {STORE_IO_TIMEOUT_MS, settleWithin, toWireError} from './wire.js';
 
 /** Subscriptions processed concurrently per emit. */
 const FANOUT_CONCURRENCY = 32;
@@ -62,6 +66,23 @@ const log = loggers('agentback:mcp:events');
 export class DefaultMcpEventEmitter implements McpEventEmitter {
   /** Event methods already warned about returning a non-boolean. */
   private readonly warnedNonBoolean = new Set<string>();
+  /**
+   * `terminated` messages go out one at a time, after `emit` returns. A mass
+   * revocation must not open one outbound POST per subscription at once.
+   */
+  private terminations: Promise<void> = Promise.resolve();
+  /** `terminated` messages queued or in flight. */
+  private pendingTerminations = 0;
+  /**
+   * Past this many, a `terminated` message is dropped. The messages wait on
+   * endpoints their subscribers control, so the queue must have a bound.
+   */
+  private maxPendingTerminations = 1_000;
+  /**
+   * How long one `terminated` POST may hold its place in the queue. The
+   * shipped transports time out sooner; this covers one that never settles.
+   */
+  private terminateTimeoutMs = 30_000;
 
   constructor(@inject.context() private readonly ctx: Context) {}
 
@@ -153,13 +174,39 @@ export class DefaultMcpEventEmitter implements McpEventEmitter {
     const one = async (sub: EventSubscription) => {
       try {
         if (!(await this.stillPermitted(event, sub, accessCheck))) {
-          await store.delete(sub.id);
+          // Two emits, or two instances, can both reach this delete. Only
+          // the one that removed the subscription counts it and tells the
+          // endpoint, so a revocation is reported once.
+          if (!(await store.delete(sub.id))) return;
           report.revoked++;
           log.info(
             'revoked subscription %s to %s: access check failed',
             sub.id,
             name,
           );
+          if (sub.wire === 'sep' && delivery?.terminate) {
+            // The envelope is a courtesy, so `emit` does not wait for it:
+            // a slow endpoint must not hold the deliveries behind it. The
+            // client learns on its next refresh either way.
+            if (this.pendingTerminations >= this.maxPendingTerminations) {
+              log.warn(
+                'terminated envelope for %s dropped: %d are pending',
+                sub.id,
+                this.pendingTerminations,
+              );
+              return;
+            }
+            this.pendingTerminations++;
+            // sendTerminated never rejects; the `catch` keeps one bad link
+            // from stopping every later message if that changes. The
+            // `finally` frees the pending slot.
+            this.terminations = this.terminations
+              .then(() => this.sendTerminated(store, delivery, sub))
+              .catch(() => {})
+              .finally(() => {
+                this.pendingTerminations--;
+              });
+          }
           return;
         }
         if (!(await this.matches(event, key, sub, payload))) return;
@@ -188,6 +235,60 @@ export class DefaultMcpEventEmitter implements McpEventEmitter {
       await Promise.all(subs.slice(i, i + FANOUT_CONCURRENCY).map(one));
     }
     return report;
+  }
+
+  /**
+   * One `terminated` message for a subscription this emit just deleted. The
+   * id is derived from the identity, so a refresh can make the subscription
+   * again under the same id. When that has happened by the time the message
+   * is due, it is not sent: it would end the new one at the receiver. A
+   * refresh that lands while the POST is in flight is not covered. Never
+   * rejects: a failure is logged.
+   */
+  private async sendTerminated(
+    store: SubscriptionStore,
+    delivery: EventDelivery,
+    sub: EventSubscription,
+  ): Promise<void> {
+    try {
+      // Bounded: a store that never answers must not stop the queue. On a
+      // timeout the message is not sent, since the id may be live again.
+      const live = await settleWithin(
+        Promise.resolve(store.get(sub.id)),
+        STORE_IO_TIMEOUT_MS,
+        'store.get',
+      );
+      if (live) return;
+      // Aborted on the way out, so a POST this bound abandoned is cancelled
+      // and only one is ever open.
+      const abandon = new AbortController();
+      try {
+        await settleWithin(
+          Promise.resolve(
+            delivery.terminate?.(
+              sub,
+              toWireError('sep', {
+                code: McpEventErrorCodes.Forbidden,
+                message: 'Forbidden',
+                data: {reason: 'Access revoked'},
+              }),
+              {signal: abandon.signal},
+            ),
+          ),
+          this.terminateTimeoutMs,
+          'terminate',
+        );
+      } catch (err) {
+        abandon.abort();
+        throw err;
+      }
+    } catch (err) {
+      log.warn(
+        'terminated envelope for %s failed: %s',
+        sub.id,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
   }
 
   /**

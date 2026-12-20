@@ -2,6 +2,8 @@
 // This file is licensed under the MIT License.
 // License text available at https://opensource.org/license/mit/
 
+import type {DeliveryStatusRecord, EventsWire} from './wire.js';
+
 /**
  * The general-purpose error codes the MCP Events extension defines, in the
  * JSON-RPC implementation-defined server range. `-32602 InvalidParams` is the
@@ -104,6 +106,29 @@ export interface EventSubscription {
   readonly expiresAt: number | null;
   readonly createdAt: number;
   readonly refreshedAt: number;
+  /**
+   * The wire profile the subscription was last made or refreshed in. Absent
+   * means `sketch`. Delivery reads it to pick the `webhook-id` and to decide
+   * whether a `terminated` envelope is owed.
+   */
+  readonly wire?: EventsWire;
+}
+
+/** One delivery attempt's result, as a store records it. */
+export interface DeliveryOutcome {
+  /** When the attempt finished (epoch ms). */
+  at: number;
+  /**
+   * The `createdAt` of the subscription the attempt was made for. A store
+   * applies the outcome only to a subscription with this `createdAt`, so an
+   * attempt that outlives its subscription cannot write to a later one with
+   * the same id.
+   */
+  createdAt: number;
+  /** True when the endpoint answered `2xx`. */
+  ok: boolean;
+  /** The failure category when `ok` is false. */
+  reason?: CallbackFailureReason | 'error';
 }
 
 /**
@@ -128,6 +153,22 @@ export interface SubscriptionStore {
   isVerified(principal: string, url: string): Promise<boolean>;
   /** Record a successful verification of `(principal, url)` for `ttlMs`. */
   markVerified(principal: string, url: string, ttlMs: number): Promise<void>;
+  /**
+   * Optional: record one delivery attempt's outcome, for the `deliveryStatus`
+   * of a SEP-3415 refresh. Implement it with {@link deliveryStatus} or not at
+   * all; without them a refresh simply carries no status.
+   *
+   * Rules, so that concurrent workers and late writes cannot corrupt it:
+   * ignore the outcome when no live subscription has this `id` and
+   * `outcome.createdAt`; ignore it when `outcome.at` is earlier than the
+   * last outcome applied, or equal to it and not a success (a success wins a
+   * tie, so a recovery is not lost). A success clears `lastError` and `failedSince`; a
+   * failure sets `lastError` and, if unset, `failedSince`. Deleting a
+   * subscription deletes its status.
+   */
+  recordDelivery?(id: string, outcome: DeliveryOutcome): Promise<void>;
+  /** Optional: the status {@link recordDelivery} built, if any. */
+  deliveryStatus?(id: string): Promise<DeliveryStatusRecord | undefined>;
 }
 
 /**
@@ -176,6 +217,19 @@ export interface EventDelivery {
    * policy's business.
    */
   deliver(sub: EventSubscription, occurrence: EventOccurrence): Promise<void>;
+  /**
+   * Optional: tell the endpoint its subscription has ended (SEP-3415's
+   * signed `terminated` envelope). Called once, after the subscription was
+   * deleted, and only for a `sep` subscription. Best effort: it is not
+   * retried, and a client that misses it learns on its next refresh. The
+   * caller aborts `opts.signal` when it stops waiting, so the POST should
+   * be cancelled then.
+   */
+  terminate?(
+    sub: EventSubscription,
+    error: {code: number; message: string; data?: Record<string, unknown>},
+    opts?: {signal?: AbortSignal},
+  ): Promise<void>;
 }
 
 /**

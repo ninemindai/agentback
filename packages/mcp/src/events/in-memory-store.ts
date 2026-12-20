@@ -2,7 +2,20 @@
 // This file is licensed under the MIT License.
 // License text available at https://opensource.org/license/mit/
 
-import type {EventSubscription, SubscriptionStore} from './ports.js';
+import type {
+  DeliveryOutcome,
+  EventSubscription,
+  SubscriptionStore,
+} from './ports.js';
+import type {DeliveryStatusRecord} from './wire.js';
+
+/** A subscription's status plus what guards it against stale writes. */
+interface StatusEntry extends DeliveryStatusRecord {
+  /** The `createdAt` of the subscription this status belongs to. */
+  createdAt: number;
+  /** `at` of the last outcome applied. */
+  at: number;
+}
 
 /**
  * Per-process {@link SubscriptionStore}. Correct for one instance because the
@@ -13,6 +26,7 @@ import type {EventSubscription, SubscriptionStore} from './ports.js';
 export class InMemorySubscriptionStore implements SubscriptionStore {
   private readonly subs = new Map<string, EventSubscription>();
   private readonly verified = new Map<string, number>();
+  private readonly status = new Map<string, StatusEntry>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -23,7 +37,7 @@ export class InMemorySubscriptionStore implements SubscriptionStore {
   async get(id: string): Promise<EventSubscription | undefined> {
     const sub = this.subs.get(id);
     if (sub && !this.live(sub)) {
-      this.subs.delete(id);
+      this.drop(id);
       return undefined;
     }
     return sub;
@@ -31,7 +45,45 @@ export class InMemorySubscriptionStore implements SubscriptionStore {
 
   async delete(id: string): Promise<boolean> {
     const sub = await this.get(id);
-    return sub ? this.subs.delete(id) : false;
+    return sub ? this.drop(id) : false;
+  }
+
+  async recordDelivery(id: string, outcome: DeliveryOutcome): Promise<void> {
+    const sub = await this.get(id);
+    // An attempt that outlived its subscription writes nothing — not to a
+    // deleted one, and not to a later one that reuses the id.
+    if (!sub || sub.createdAt !== outcome.createdAt) return;
+    const prev = this.status.get(id);
+    const mine = prev?.createdAt === sub.createdAt ? prev : undefined;
+    // Workers finish out of order; only a later outcome may replace state.
+    // In the same millisecond a success wins, so a recovery is not lost.
+    if (mine && outcome.at < mine.at) return;
+    if (mine && outcome.at === mine.at && !outcome.ok) return;
+    if (outcome.ok) {
+      this.status.set(id, {
+        createdAt: sub.createdAt,
+        at: outcome.at,
+        lastDeliveryAt: outcome.at,
+      });
+      return;
+    }
+    this.status.set(id, {
+      createdAt: sub.createdAt,
+      at: outcome.at,
+      ...(mine?.lastDeliveryAt !== undefined
+        ? {lastDeliveryAt: mine.lastDeliveryAt}
+        : {}),
+      lastError: outcome.reason ?? 'error',
+      failedSince: mine?.failedSince ?? outcome.at,
+    });
+  }
+
+  async deliveryStatus(id: string): Promise<DeliveryStatusRecord | undefined> {
+    const sub = await this.get(id);
+    const entry = this.status.get(id);
+    if (!sub || !entry || entry.createdAt !== sub.createdAt) return undefined;
+    const {createdAt: _c, at: _a, ...record} = entry;
+    return record;
   }
 
   async listByEvent(name: string): Promise<EventSubscription[]> {
@@ -77,9 +129,15 @@ export class InMemorySubscriptionStore implements SubscriptionStore {
     const out: EventSubscription[] = [];
     for (const [id, sub] of this.subs) {
       if (this.live(sub)) out.push(sub);
-      else this.subs.delete(id);
+      else this.drop(id);
     }
     return out;
+  }
+
+  /** Remove a subscription and its delivery status together. */
+  private drop(id: string): boolean {
+    this.status.delete(id);
+    return this.subs.delete(id);
   }
 }
 

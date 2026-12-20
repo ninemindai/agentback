@@ -380,6 +380,12 @@ export interface ResourceMetadata {
   title?: string;
   /** Icons on the `resources/list` entry. */
   icons?: Icon[];
+  /** Standard annotations on the `resources/list` entry, already checked. */
+  annotations?: {
+    audience?: ('user' | 'assistant')[];
+    priority?: number;
+    lastModified?: string;
+  };
   /**
    * Static `_meta` placed on every content item `resources/read` returns —
    * where MCP Apps puts `_meta.ui` (csp, domain, prefersBorder).

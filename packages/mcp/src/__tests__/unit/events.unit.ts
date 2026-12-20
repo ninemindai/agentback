@@ -333,6 +333,11 @@ describe('events/list and the events capability', () => {
     const {server} = await givenServer({}, {classes: [ToolsOnly]});
     const {client, sent} = await connectWithSpy(server);
     expect(wireCapabilities(sent).events).toBeUndefined();
+    expect(
+      (
+        wireCapabilities(sent).extensions as Record<string, unknown> | undefined
+      )?.['io.modelcontextprotocol/events'],
+    ).toBeUndefined();
     await client.close();
   });
 
