@@ -6,11 +6,13 @@ import {
   appendFileSync,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
 import {hostname, tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
+import {Worker} from 'node:worker_threads';
 import {describe, it, expect} from 'vitest';
 import {
   NANO_MAINNET,
@@ -187,12 +189,81 @@ describe('FileNanoReplayStore lock', () => {
     store.close();
   });
 
-  it('takes over a lock left by an earlier process with this pid', () => {
-    // A container restarts its server as pid 1 again.
+  it('never takes over a lock that names this pid', () => {
+    // It may be held by a store in this process or a worker thread of it.
+    // A container that restarts as the same pid deletes it by hand.
     const path = claimsPath();
     writeFileSync(`${path}.lock`, `${process.pid} ${hostname()}\n`);
-    const store = new FileNanoReplayStore(path);
     expect(() => new FileNanoReplayStore(path)).toThrow(/this process/);
+    expect(readFileSync(`${path}.lock`, 'utf8')).toBe(
+      `${process.pid} ${hostname()}\n`,
+    );
+  });
+
+  it('refuses a second store that spells the path another way', () => {
+    const path = claimsPath();
+    const alias = `${dirname(path)}/./claims.txt`;
+    expect(alias).not.toBe(path);
+    const old = new FileNanoReplayStore(path);
+    expect(old.claim(A)).toBe(true);
+    expect(() => new FileNanoReplayStore(alias)).toThrow(/this process/);
+    expect(old.claim(A)).toBe(false);
+    expect(readFileSync(path, 'utf8')).toBe(`${A}\n`);
+    old.close();
+  });
+
+  it('refuses a second store in a worker thread of this process', async () => {
+    const path = claimsPath();
+    const old = new FileNanoReplayStore(path);
+    expect(old.claim(A)).toBe(true);
+    const moduleUrl = new URL('../../fs/nano-replay-file.js', import.meta.url)
+      .href;
+    const worker = new Worker(
+      `const {parentPort, workerData} = require('node:worker_threads');
+      import(workerData.moduleUrl).then(({FileNanoReplayStore}) => {
+        try {
+          const store = new FileNanoReplayStore(workerData.path);
+          parentPort.postMessage({opened: true, claimed: store.claim(workerData.hash)});
+        } catch (err) {
+          parentPort.postMessage({opened: false, error: String(err)});
+        }
+      });`,
+      {eval: true, workerData: {moduleUrl, path, hash: A}},
+    );
+    const result = await new Promise<{opened: boolean; error?: string}>(
+      (resolve, reject) => {
+        worker.once('message', resolve);
+        worker.once('error', reject);
+      },
+    );
+    await worker.terminate();
+    expect(result.opened).toBe(false);
+    expect(result.error).toMatch(/this process/);
+    expect(readFileSync(path, 'utf8')).toBe(`${A}\n`);
+    old.close();
+  });
+
+  it('refuses to take over while another boot is breaking the lock', () => {
+    const path = claimsPath();
+    writeFileSync(`${path}.lock`, `4194305 ${hostname()}\n`);
+    writeFileSync(`${path}.lock.breaking`, '');
+    expect(() => new FileNanoReplayStore(path)).toThrow(/\.breaking exists/);
+    // Neither file was touched.
+    expect(readFileSync(`${path}.lock`, 'utf8')).toBe(
+      `4194305 ${hostname()}\n`,
+    );
+    expect(existsSync(`${path}.lock.breaking`)).toBe(true);
+  });
+
+  it('leaves no temp or breaking file behind after a takeover', () => {
+    const path = claimsPath();
+    writeFileSync(`${path}.lock`, `4194305 ${hostname()}\n`);
+    const store = new FileNanoReplayStore(path);
+    expect(readdirSync(dirname(path)).sort()).toEqual([
+      'claims.txt',
+      'claims.txt.lock',
+    ]);
     store.close();
+    expect(readdirSync(dirname(path))).toEqual(['claims.txt']);
   });
 });

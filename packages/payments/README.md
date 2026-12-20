@@ -150,22 +150,27 @@ For a single process, `FileNanoReplayStore` (the Node-only
 `@agentback/payments/fs` subpath, so the package barrel does not pull
 `node:fs`) keeps claims in an append-only file (one block hash per line,
 flushed to disk before `claim` returns), so a block that paid before a restart
-is still refused after it. The file's directory is flushed too, after the file
-is created and after a repair rewrites it, so the file name survives a power
-loss. It keeps every claim forever and drops a last line cut short by a crash
+is still refused after it. The file's directory is flushed too, on every open
+and after a repair rewrites it, so the file name survives a power loss. It keeps every claim forever and drops a last line cut short by a crash
 when it reopens; any other bad line stops the boot.
 
 One store owns a file, and the constructor enforces it with an exclusive lock
 file, `<path>.lock` (created with `O_EXCL`, holding the owner's pid and host
-name). A second store on the same path, in the same process or another, throws
-while the owner is alive, so an overlapping restart (the old process still
-draining) or a second cluster worker fails at boot instead of letting one
-block pay twice. Stop the old process, or call `close()` on its store, before
-the new one starts; a deployment that needs overlap needs a shared store. A
-lock left by a process on this host that has exited is taken over. A lock
-written from another host name is never taken over, because its owner cannot
-be checked: delete it by hand once that owner is gone (containers that get a
-new host name on each restart hit this after a crash). The lock protects
+name; written to a temp file and linked into place, so it is never empty). A
+second store on the same path throws while the owner is alive: from another
+process, from the same process under another spelling of the path, or from a
+worker thread. So an overlapping restart (the old process still draining) or a
+second cluster worker fails at boot instead of letting one block pay twice.
+Stop the old process, or call `close()` on its store, before the new one
+starts; a deployment that needs overlap needs a shared store. A lock left by
+another process on this host that has exited is taken over, one boot at a time:
+the takeover holds `<path>.lock.breaking`, and a boot that finds that file
+refuses to start (delete it by hand if no other boot is running). Two kinds of
+lock are never taken over and are deleted by hand once their owner is gone: one
+that names this process's own pid (a container whose server restarts as the
+same pid after a crash hits this), and one written from another host name,
+because its owner cannot be checked (containers that get a new host name on
+each restart hit this after a crash). The lock protects
 processes on one host and local filesystem; it does not hold across hosts on
 NFS or other network filesystems. Several instances still need a shared store.
 
