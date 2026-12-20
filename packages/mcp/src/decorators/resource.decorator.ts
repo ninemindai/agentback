@@ -18,9 +18,105 @@ import {
   type ResourceMetadata,
 } from '../keys.js';
 
+/**
+ * Standard MCP annotations for a resource: hints a client may use to decide
+ * who sees it and how prominently. Never authorization.
+ */
+export interface ResourceAnnotations {
+  /** Who the resource is for. Non-empty when given. */
+  audience?: readonly ('user' | 'assistant')[];
+  /** Importance, from 0 (optional) to 1 (required). */
+  priority?: number;
+  /** When the resource last changed. Emitted as an ISO 8601 string. */
+  lastModified?: string | Date;
+}
+
+/** The annotations as emitted on a `resources/list` entry. */
+export type EmittedResourceAnnotations = NonNullable<
+  ResourceMetadata['annotations']
+>;
+
+const ANNOTATION_KEYS = ['audience', 'priority', 'lastModified'];
+/** A date, or a date-time with `Z` or a numeric offset. */
+const ISO_8601 =
+  /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/;
+
+/** Validate annotations and normalize them to their wire form. */
+function normalizeAnnotations(
+  input: ResourceAnnotations,
+): EmittedResourceAnnotations {
+  const show = (v: unknown) =>
+    v instanceof Date ? String(v) : (JSON.stringify(v) ?? String(v));
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error(
+      `annotations must be an object (got ${show(input)}). ` +
+        `Pass {audience?, priority?, lastModified?}.`,
+    );
+  }
+  for (const key of Object.keys(input)) {
+    if (!ANNOTATION_KEYS.includes(key)) {
+      throw new Error(
+        `annotations.${key} is not a standard annotation (got ${show(
+          (input as Record<string, unknown>)[key],
+        )}). Use audience, priority or lastModified; put host-specific ` +
+          `metadata in extend: [resourceFragment({meta})].`,
+      );
+    }
+  }
+  const out: EmittedResourceAnnotations = {};
+  if (input.audience !== undefined) {
+    const a = input.audience;
+    if (
+      !Array.isArray(a) ||
+      a.length === 0 ||
+      a.some(r => r !== 'user' && r !== 'assistant')
+    ) {
+      throw new Error(
+        `annotations.audience must be a non-empty array of 'user' and ` +
+          `'assistant' (got ${show(a)}). Use ['user'], ['assistant'] or both.`,
+      );
+    }
+    out.audience = [...new Set(a)];
+  }
+  if (input.priority !== undefined) {
+    const p = input.priority;
+    if (typeof p !== 'number' || !Number.isFinite(p) || p < 0 || p > 1) {
+      throw new Error(
+        `annotations.priority must be a finite number from 0 to 1 ` +
+          `(got ${show(p)}). Use 1 for required, 0 for optional.`,
+      );
+    }
+    out.priority = p;
+  }
+  if (input.lastModified !== undefined) {
+    const m = input.lastModified;
+    // Only ISO 8601: `Date` also parses '12/19/2026', in local time, so
+    // the instant emitted would depend on the server's timezone.
+    const date =
+      m instanceof Date
+        ? m
+        : typeof m === 'string' && ISO_8601.test(m)
+          ? new Date(m)
+          : undefined;
+    if (!date || Number.isNaN(date.getTime())) {
+      throw new Error(
+        `annotations.lastModified must be a Date or an ISO 8601 string ` +
+          `(got ${show(m)}). Use a fixed Date or '2026-12-19T00:00:00Z'.`,
+      );
+    }
+    out.lastModified = date.toISOString();
+  }
+  return out;
+}
+
 export interface ResourceOptions {
   description?: string;
   mimeType?: string;
+  /**
+   * Standard annotations on the `resources/list` entry. Checked when the
+   * decorator runs. A hint for clients, never authorization.
+   */
+  annotations?: ResourceAnnotations;
   /** Display title on the `resources/list` entry. */
   title?: string;
   /** Icons on the `resources/list` entry. */
@@ -47,8 +143,12 @@ function decorate(
     descriptor: PropertyDescriptor,
   ) {
     let meta: MetaObject | undefined;
+    let annotations: EmittedResourceAnnotations | undefined;
     try {
       if (options.icons) assertIcons(options.icons, 'icons');
+      if (options.annotations !== undefined) {
+        annotations = normalizeAnnotations(options.annotations);
+      }
       meta = mergeResourceMeta(
         uri,
         options.mimeType,
@@ -74,6 +174,7 @@ function decorate(
       mimeType: options.mimeType,
       ...(options.title !== undefined ? {title: options.title} : {}),
       ...(options.icons ? {icons: structuredClone(options.icons)} : {}),
+      ...(annotations ? {annotations} : {}),
       ...(meta ? {meta} : {}),
       ...(uiDomain ? {uiDomain} : {}),
       methodName,
@@ -135,6 +236,8 @@ export interface AppResourceOptions {
   description?: string;
   title?: string;
   icons?: Icon[];
+  /** Standard annotations on the `resources/list` entry. */
+  annotations?: ResourceAnnotations;
   /** Widget CSP; omitted → the host's restrictive default. */
   csp?: AppCsp;
   /** Browser permissions the widget requests. */
@@ -238,6 +341,7 @@ export function appResource(
       description: options.description,
       title: options.title,
       icons: options.icons,
+      annotations: options.annotations,
       extend: options.extend,
       mimeType: MCP_APP_MIME_TYPE,
     },

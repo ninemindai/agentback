@@ -47,7 +47,9 @@ Options:
 - **Answers questions** — a tool that asks the user (`elicit.ask`, a
   `confirm:` prompt) runs through a real in-memory 2026-era MCP client in
   manual multi-round-trip mode. Each question renders as a form (Answer or
-  Decline), and the call continues until the tool returns. `confirm:` tools
+  Decline), and the call continues until the tool returns. A URL question
+  (`elicit.url`) shows its link in place of a form; Answer means "I agree to
+  open it", and only an `http(s)` URL is rendered as a link. `confirm:` tools
   take the same path, so they are confirmed natively. Other tools keep the
   in-process path. "Call as" is refused for an asking tool, and a server
   configured with `protocol: 'legacy'` cannot be answered from the page.

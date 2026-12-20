@@ -35,6 +35,16 @@ class Shop {
     });
     return `picked ${part}`;
   }
+
+  // The body runs again after the accept; the second run finds the grant.
+  @tool('consent')
+  async consent(@inject(MCPBindings.ELICIT) elicit: Elicitor) {
+    await elicit.url('consent', {
+      message: 'Open the page to grant access.',
+      url: 'https://app.example.com/consent',
+    });
+    return 'opened';
+  }
 }
 
 describe('elicitation over mcp-http', () => {
@@ -63,26 +73,69 @@ describe('elicitation over mcp-http', () => {
     );
   }
 
-  async function call(url: URL, modern: boolean) {
+  /** What the client was asked, one entry per `elicitation/create`. */
+  let asked: Record<string, unknown>[];
+
+  async function call(
+    url: URL,
+    modern: boolean,
+    name = 'pick',
+    elicitation: {
+      form?: Record<string, never>;
+      url?: Record<string, never>;
+    } = {},
+  ) {
+    asked = [];
     const client = new Client(
       {name: 'c', version: '0.0.0'},
       {
         ...(modern ? {versionNegotiation: {mode: 'auto' as const}} : {}),
-        capabilities: {elicitation: {}},
+        capabilities: {elicitation},
       },
     );
-    client.setRequestHandler('elicitation/create', async () => ({
-      action: 'accept' as const,
-      content: {part: 'nut'},
-    }));
+    client.setRequestHandler('elicitation/create', async request => {
+      const params = request.params as Record<string, unknown>;
+      asked.push(params);
+      return params.mode === 'url'
+        ? {action: 'accept' as const}
+        : {action: 'accept' as const, content: {part: 'nut'}};
+    });
     await client.connect(new StreamableHTTPClientTransport(url));
-    const r = await client.callTool({name: 'pick', arguments: {}});
+    const r = await client.callTool({name, arguments: {}});
     await client.close();
     return (r.content as {text: string}[])[0]!.text;
   }
 
   it('stateless mount, 2026 client: answered and retried', async () => {
     expect(await call(await start('both'), true)).toBe('picked nut');
+  });
+
+  it('stateless mount, 2026 client: a URL question is asked and the accept replays', async () => {
+    // One server per request: the accept must travel in the signed request
+    // state, and the client's modes are read again on every request.
+    const text = await call(await start('both'), true, 'consent', {
+      form: {},
+      url: {},
+    });
+    expect(text).toBe('opened');
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({
+      mode: 'url',
+      message: 'Open the page to grant access.',
+      url: 'https://app.example.com/consent',
+    });
+  });
+
+  it('stateless mount, 2026 client without URL mode: refused, and never asked', async () => {
+    const text = await call(await start('both'), true, 'consent', {form: {}});
+    const {error} = JSON.parse(text) as {
+      error: {code: string; message: string};
+    };
+    expect(error.code).toBe('elicitation_unavailable');
+    expect(error.message).toContain('elicitation.url');
+    // The link is for the user's client. It must not reach the model.
+    expect(text).not.toContain('app.example.com');
+    expect(asked).toHaveLength(0);
   });
 
   it('stateless mount, 2025 client: elicitation_unavailable, even if declared', async () => {

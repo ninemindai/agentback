@@ -572,8 +572,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/security
       '@modelcontextprotocol/client':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
@@ -599,8 +599,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/rest
       '@modelcontextprotocol/ext-apps':
-        specifier: ^2.0.0
-        version: 2.0.0(@modelcontextprotocol/client@2.1.0)(@modelcontextprotocol/core@2.1.0)(@modelcontextprotocol/server@2.1.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
+        specifier: ^2.2.0
+        version: 2.2.0(@modelcontextprotocol/client@2.6.0)(@modelcontextprotocol/core@2.6.0)(@modelcontextprotocol/server@2.1.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -635,8 +635,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/security
       '@modelcontextprotocol/client':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
@@ -2025,8 +2025,8 @@ importers:
         specifier: workspace:~
         version: link:../security
       '@modelcontextprotocol/server':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       '@types/debug':
         specifier: ^4.1.13
         version: 4.1.13
@@ -2044,8 +2044,8 @@ importers:
         specifier: workspace:~
         version: link:../testlab
       '@modelcontextprotocol/client':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       vitest:
         specifier: ~5.0.1
         version: 5.0.1(@opentelemetry/api@1.9.1)(@types/node@22.18.13)(vite@8.3.1(@types/node@22.18.13)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -2053,8 +2053,8 @@ importers:
   packages/mcp-client:
     dependencies:
       '@modelcontextprotocol/client':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
@@ -2075,8 +2075,8 @@ importers:
         specifier: workspace:~
         version: link:../testlab
       '@modelcontextprotocol/server':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       vitest:
         specifier: ~5.0.1
         version: 5.0.1(@opentelemetry/api@1.9.1)(@types/node@22.18.13)(vite@8.3.1(@types/node@22.18.13)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -2121,8 +2121,8 @@ importers:
         specifier: workspace:~
         version: link:../testlab
       '@modelcontextprotocol/server':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       vitest:
         specifier: ~5.0.1
         version: 5.0.1(@opentelemetry/api@1.9.1)(@types/node@22.18.13)(vite@8.3.1(@types/node@22.18.13)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -2170,11 +2170,11 @@ importers:
         specifier: workspace:~
         version: link:../testing
       '@modelcontextprotocol/client':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       '@modelcontextprotocol/server':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       vitest:
         specifier: ~5.0.1
         version: 5.0.1(@opentelemetry/api@1.9.1)(@types/node@22.18.13)(vite@8.3.1(@types/node@22.18.13)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -2188,11 +2188,11 @@ importers:
         specifier: workspace:~
         version: link:../mcp-client
       '@modelcontextprotocol/client':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       '@modelcontextprotocol/server':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
@@ -2240,14 +2240,14 @@ importers:
         specifier: workspace:~
         version: link:../security
       '@modelcontextprotocol/express':
-        specifier: ^2.0.1
-        version: 2.0.1(@modelcontextprotocol/server@2.1.0)(express@5.2.1(supports-color@10.2.2))
+        specifier: ^2.0.3
+        version: 2.0.3(@modelcontextprotocol/server@2.6.0)(express@5.2.1(supports-color@10.2.2))
       '@modelcontextprotocol/node':
-        specifier: ^2.1.0
-        version: 2.1.0(@modelcontextprotocol/server@2.1.0)(hono@4.13.9)
+        specifier: ^2.1.3
+        version: 2.1.3(@modelcontextprotocol/server@2.6.0)
       '@modelcontextprotocol/server':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       '@types/express':
         specifier: ^5.0.6
         version: 5.0.6
@@ -2268,8 +2268,8 @@ importers:
         specifier: workspace:~
         version: link:../testlab
       '@modelcontextprotocol/client':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       mcp-client-1-11:
         specifier: npm:@modelcontextprotocol/sdk@1.11.0
         version: '@modelcontextprotocol/sdk@1.11.0(supports-color@10.2.2)'
@@ -2310,8 +2310,8 @@ importers:
         specifier: workspace:~
         version: link:../rest
       '@modelcontextprotocol/client':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       '@types/express':
         specifier: ^5.0.6
         version: 5.0.6
@@ -2380,8 +2380,8 @@ importers:
         specifier: workspace:~
         version: link:../security
       '@modelcontextprotocol/server':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
@@ -2396,8 +2396,8 @@ importers:
         specifier: workspace:~
         version: link:../rest
       '@modelcontextprotocol/client':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       vitest:
         specifier: ~5.0.1
         version: 5.0.1(@opentelemetry/api@1.9.1)(@types/node@22.18.13)(vite@8.3.1(@types/node@22.18.13)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -2986,8 +2986,8 @@ importers:
         specifier: workspace:~
         version: link:../security
       '@modelcontextprotocol/client':
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.6.0
+        version: 2.6.0
       vitest:
         specifier: ~5.0.1
         version: 5.0.1(@opentelemetry/api@1.9.1)(@types/node@22.18.13)(vite@8.3.1(@types/node@22.18.13)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -3900,23 +3900,27 @@ packages:
     peerDependencies:
       zod: ^4
 
-  '@modelcontextprotocol/client@2.1.0':
-    resolution: {integrity: sha512-mDVhoy5WjDb0U+4dQPzLcciC2erSex/GRVQqnoZdiuMoE3YiTZdiS7ezNcFwX4XEOWOaj7jZr0kLYnILnL8orA==}
+  '@modelcontextprotocol/client@2.6.0':
+    resolution: {integrity: sha512-I7lOxh0EitQQ8NkzuA7uQ5iF2adnJerxi0TVoLm5ARl7SnlrzpxeO6oH5QjedITWgndGT/j1gJJeUDLbqPOY3A==}
     engines: {node: '>=20'}
 
   '@modelcontextprotocol/core@2.1.0':
     resolution: {integrity: sha512-YdFj5gMRHr0gYNAhTbQDgjLHiEJdIAUYxomhKseUNye7ZGlISQmUoLh2sveFFCiQ7j2YMffT1kgSND0FSfIFjQ==}
     engines: {node: '>=20'}
 
-  '@modelcontextprotocol/express@2.0.1':
-    resolution: {integrity: sha512-ufZbY2kxdJH5sJqMMG+trJOKhob7qDzoh9elVu/TYaKIMBChm9GfF8aee/zj1yOb3yXHiP0qYDcuauVvNGyB6A==}
+  '@modelcontextprotocol/core@2.6.0':
+    resolution: {integrity: sha512-FQ6rdYfD52Nn+wQCUYi+QpHNvFfiBobEcWyUYsWCo4gbmwHoaDwaTTjRQccRW7d4MtfQgdG1JlNlkGh5OzR5bA==}
+    engines: {node: '>=20'}
+
+  '@modelcontextprotocol/express@2.0.3':
+    resolution: {integrity: sha512-QRVVJTVmN/27ZsIQ+/sIwZnmcIsl1FUgPTajMqvMoODCupsOfYFo2omEiDbLH4gPb/uj7PiqA8Dr6J15/fpYng==}
     engines: {node: '>=20'}
     peerDependencies:
-      '@modelcontextprotocol/server': ^2.1.0
+      '@modelcontextprotocol/server': ^2.6.0
       express: ^4.18.0 || ^5.0.0
 
-  '@modelcontextprotocol/ext-apps@2.0.0':
-    resolution: {integrity: sha512-a6tXzFcIbIIdnqumQ7W8Oxd8W/KAPkAKYpoxpD9nDgxZ24ywgxG5pK/8G9W5pOFUygS7gWHQhPv8cwRB44/8yg==}
+  '@modelcontextprotocol/ext-apps@2.2.0':
+    resolution: {integrity: sha512-7xYXgH9Zwk0pvHevUeeR6d7lOp4Ni3zE5HkyGLEA4dIQU9rVsscKlQQ3+qWSPx9rt2kH+xNJ64KllRUMf0epjQ==}
     engines: {node: '>=20'}
     peerDependencies:
       '@modelcontextprotocol/client': ^2.0.0
@@ -3933,15 +3937,11 @@ packages:
       react-dom:
         optional: true
 
-  '@modelcontextprotocol/node@2.1.0':
-    resolution: {integrity: sha512-6xg3iWVcOfiL8Y7rI6xUqXD0lI2AY5q3djsa/cOi1IJUSwx06t0gvhSwU/6mIIohrFlt40/ANUG56DQ0HLhILQ==}
+  '@modelcontextprotocol/node@2.1.3':
+    resolution: {integrity: sha512-pihvu4sR2v/D2+oCBYDOFOu3ma0/yXjrDrmWaQV5JxC0WfJHjUDpRFUSCr1w18hH87VoMhwGjR341TxhYIdT5Q==}
     engines: {node: '>=20'}
     peerDependencies:
-      '@modelcontextprotocol/server': ^2.1.0
-      hono: ^4.12.21
-    peerDependenciesMeta:
-      hono:
-        optional: true
+      '@modelcontextprotocol/server': ^2.6.0
 
   '@modelcontextprotocol/sdk@1.11.0':
     resolution: {integrity: sha512-k/1pb70eD638anoi0e8wUGAlbMJXyvdV4p62Ko+EZ7eBe1xMx8Uhak1R5DgfoofsK5IBBnRwsYGTaLZl+6/+RQ==}
@@ -3973,6 +3973,10 @@ packages:
 
   '@modelcontextprotocol/server@2.1.0':
     resolution: {integrity: sha512-FdvwZU5N03O77Suh35JqjAqq5R1ZTEPFtwu6N4BgBq28qrQtrCnpbLL5U2pwYCuE194jAw0xnlOVmIqhfoYuUQ==}
+    engines: {node: '>=20'}
+
+  '@modelcontextprotocol/server@2.6.0':
+    resolution: {integrity: sha512-pNAHpwuJ7EhB70XxG3EQOiRSe7/LMA70OaHzK38xnoUaSl/tVxTlqE2OR3fHDcwJsPyS6wNqLMlT4pvWiG7iFg==}
     engines: {node: '>=20'}
 
   '@msgpackr-extract/msgpackr-extract-darwin-arm64@3.0.4':
@@ -7550,9 +7554,10 @@ snapshots:
       jiti: 2.7.0
       zod: 4.6.5
 
-  '@modelcontextprotocol/client@2.1.0':
+  '@modelcontextprotocol/client@2.6.0':
     dependencies:
-      '@modelcontextprotocol/core': 2.1.0
+      '@modelcontextprotocol/core': 2.6.0
+      '@opentelemetry/api': 1.9.1
       cross-spawn: 7.0.6
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
@@ -7563,17 +7568,22 @@ snapshots:
   '@modelcontextprotocol/core@2.1.0':
     dependencies:
       zod: 4.6.5
+    optional: true
 
-  '@modelcontextprotocol/express@2.0.1(@modelcontextprotocol/server@2.1.0)(express@5.2.1(supports-color@10.2.2))':
+  '@modelcontextprotocol/core@2.6.0':
     dependencies:
-      '@modelcontextprotocol/server': 2.1.0
+      zod: 4.6.5
+
+  '@modelcontextprotocol/express@2.0.3(@modelcontextprotocol/server@2.6.0)(express@5.2.1(supports-color@10.2.2))':
+    dependencies:
+      '@modelcontextprotocol/server': 2.6.0
       cors: 2.8.6
       express: 5.2.1(supports-color@10.2.2)
 
-  '@modelcontextprotocol/ext-apps@2.0.0(@modelcontextprotocol/client@2.1.0)(@modelcontextprotocol/core@2.1.0)(@modelcontextprotocol/server@2.1.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)':
+  '@modelcontextprotocol/ext-apps@2.2.0(@modelcontextprotocol/client@2.6.0)(@modelcontextprotocol/core@2.6.0)(@modelcontextprotocol/server@2.1.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)':
     dependencies:
-      '@modelcontextprotocol/client': 2.1.0
-      '@modelcontextprotocol/core': 2.1.0
+      '@modelcontextprotocol/client': 2.6.0
+      '@modelcontextprotocol/core': 2.6.0
       '@standard-schema/spec': 1.1.0
       zod: 4.6.5
     optionalDependencies:
@@ -7581,11 +7591,10 @@ snapshots:
       react: 19.3.0
       react-dom: 19.3.0(react@19.3.0)
 
-  '@modelcontextprotocol/node@2.1.0(@modelcontextprotocol/server@2.1.0)(hono@4.13.9)':
+  '@modelcontextprotocol/node@2.1.3(@modelcontextprotocol/server@2.6.0)':
     dependencies:
       '@hono/node-server': 1.19.17(hono@4.13.9)
-      '@modelcontextprotocol/server': 2.1.0
-    optionalDependencies:
+      '@modelcontextprotocol/server': 2.6.0
       hono: 4.13.9
 
   '@modelcontextprotocol/sdk@1.11.0(supports-color@10.2.2)':
@@ -7667,6 +7676,13 @@ snapshots:
   '@modelcontextprotocol/server@2.1.0':
     dependencies:
       '@modelcontextprotocol/core': 2.1.0
+      zod: 4.6.5
+    optional: true
+
+  '@modelcontextprotocol/server@2.6.0':
+    dependencies:
+      '@modelcontextprotocol/core': 2.6.0
+      '@opentelemetry/api': 1.9.1
       zod: 4.6.5
 
   '@msgpackr-extract/msgpackr-extract-darwin-arm64@3.0.4':

@@ -117,8 +117,22 @@ await installMcpHttp(app, {auth}); // subscriptions need a principal
   `MCPBindings.EVENT_ACCESS_CHECK` if bound; `false` deletes the subscription.
 - **Payloads are untrusted data** for the receiving agent: a summary + an id
   for a read tool, never a full record or model instructions.
-- **Not built**: poll/push modes, `gap`/`terminated` envelopes,
-  `deliveryStatus`, replay (`cursor` is always `null`), `v1a` signing.
+- **Two wire profiles, picked per request.** `sep` (SEP-3415) for a
+  2026-07-28 client declaring `extensions["io.modelcontextprotocol/events"]`:
+  codes `-32023`…`-32027`, a random `webhook-id` stable across retries,
+  `deliveryStatus` on a refresh, a signed `terminated` POST on revocation
+  (once, not retried, sent after `emit` returns). A `sep` receiver dedupes on
+  the body's `eventId`: a re-emit gets a new `webhook-id`. `sketch` (OpenAI's shape, codes `-32011`…`-32015`,
+  `webhook-id` = `eventId`) for everyone else — the default, bytes unchanged.
+  The capability is advertised both top-level and under `extensions`.
+- **`deliveryStatus` needs the store**: optional
+  `SubscriptionStore.recordDelivery(id, {at, createdAt, ok, reason?})` and
+  `deliveryStatus(id)`. A shared store must apply an update only when the
+  live subscription has that `createdAt` and `at` is later than the last one
+  applied; on equal `at` a success wins. Both calls are bounded at 2 s.
+  Without the methods only `deliveryStatus` is lost.
+- **Not built**: poll/push modes, the `gap` envelope, replay (`cursor` is
+  always `null`), `v1a` signing.
 
 ## Testing
 

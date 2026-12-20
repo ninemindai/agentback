@@ -109,9 +109,11 @@ import {
   createElicitSession,
   randomRequestStateKey,
   ElicitMisuseError,
+  clientElicitModes,
+  describePending,
   elicitationUnavailable,
   isInputRequired,
-  requestedSchemaFor,
+  elicitParamsFor,
   requestStateCodec,
   type ElicitSession,
   type RequestClient,
@@ -143,6 +145,15 @@ import {
   toProfile,
   type ResolvedEventsConfig,
 } from './events/subscriptions.js';
+import {
+  EVENTS_EXTENSION_ID,
+  eventsWireFor,
+  settleWithin,
+  STORE_IO_TIMEOUT_MS,
+  toWireDeliveryStatus,
+  toWireError,
+  type EventsWire,
+} from './events/wire.js';
 
 const log = loggers('agentback:mcp:server');
 
@@ -436,9 +447,10 @@ function invalidRequestState(tool: ToolBinding): Error {
 
 /** A tool that kept running after an ask suspended it. */
 function swallowedSignal(tool: ToolBinding, session: ElicitSession): Error {
-  const keys = [...session.pending.keys()].map(k => `'${k}'`).join(', ');
   return new Error(
-    `@tool('${tool.meta.name}') on ${memberName(tool)}: elicit.ask(${keys}) ` +
+    `@tool('${tool.meta.name}') on ${memberName(tool)}: ${describePending(
+      session.pending,
+    )} ` +
       `suspended the call but the tool swallowed the signal — rethrow errors ` +
       `where isInputRequired(e).`,
   );
@@ -740,17 +752,34 @@ export class MCPServer implements Server {
   /**
    * The `extensions` / `experimental` capabilities this server advertises
    * now: the config merged with every {@link contributeCapabilities}
-   * contribution. Throws on a conflict, as `start()` does.
+   * contribution, plus the SEP-3415 Events extension key when an event is
+   * declared (an app's own declaration of that key wins). Throws on a
+   * conflict, as `start()` does.
    */
   advertisedCapabilities(): McpCapabilityContribution {
-    const {extensions, experimental} = resolveCapabilities(
-      this.config,
-      this.context,
-    ) as McpCapabilityContribution;
+    const {extensions, experimental} =
+      this.resolvedCapabilities() as McpCapabilityContribution;
     return {
       ...(extensions ? {extensions} : {}),
       ...(experimental ? {experimental} : {}),
     };
+  }
+
+  /**
+   * The config and contributions, plus SEP-3415's capability beside the
+   * sketch's top-level `events` that `registerEventsOn` adds. An app's own
+   * declaration of the key wins, so this never conflicts and a per-request
+   * build never throws on it.
+   */
+  private resolvedCapabilities() {
+    const capabilities = resolveCapabilities(this.config, this.context);
+    if (servedEvents(this.context).length > 0) {
+      const extensions = ((
+        capabilities as {extensions?: Record<string, unknown>}
+      ).extensions ??= {});
+      extensions[EVENTS_EXTENSION_ID] ??= {};
+    }
+    return capabilities;
   }
 
   /** The underlying MCP SDK server (escape hatch). */
@@ -1330,7 +1359,12 @@ export class MCPServer implements Server {
     if (!req?.envelope) return {canElicit: false, ...responses};
     const caps = req.envelope[CLIENT_CAPABILITIES_META_KEY] as
       {elicitation?: unknown} | undefined;
-    return {canElicit: Boolean(caps?.elicitation), ...responses};
+    // Form mode specifically: the confirm prompt is a form, and a client
+    // that declared only `elicitation.url` cannot show one.
+    return {
+      canElicit: clientElicitModes({capabilities: caps}).form,
+      ...responses,
+    };
   }
 
   private fallbackStateKey?: string;
@@ -1424,26 +1458,46 @@ export class MCPServer implements Server {
     const client = reqCtx.contains(MCPBindings.REQUEST_CLIENT)
       ? reqCtx.getSync(MCPBindings.REQUEST_CLIENT)
       : undefined;
-    const keys = [...session.pending.keys()].map(k => `'${k}'`).join(', ');
-    const what = `@tool('${tool.meta.name}') elicit.ask(${keys})`;
+    const what = `@tool('${tool.meta.name}') ${describePending(session.pending)}`;
     // A round trip needs a transport request of this very context; a client
     // simulated for an in-process call (`callTool({simulate})`) has none.
     if (!client || !ownExtra(reqCtx)) {
       throw elicitationUnavailable(what, 'in-process');
     }
     if (!client.canRoundTrip) throw elicitationUnavailable(what, 'stateless');
-    if (!client.capabilities?.elicitation) {
+    // Every question in the round must be askable before any is sent: the
+    // SDK refuses a mode the client did not declare, and a half-sent round
+    // would show the user some questions and fail the call anyway.
+    const modes = clientElicitModes(client);
+    if (!modes.form && !modes.url) {
       throw elicitationUnavailable(what, 'no-capability');
+    }
+    for (const [key, ask] of session.pending) {
+      if (modes[ask.kind]) continue;
+      throw elicitationUnavailable(
+        `@tool('${tool.meta.name}') elicit.${
+          ask.kind === 'url' ? 'url' : 'ask'
+        }('${key}')`,
+        ask.kind === 'url' ? 'no-url' : 'no-form',
+      );
     }
     const inputRequests: Record<
       string,
-      ReturnType<typeof inputRequired.elicit>
+      ReturnType<typeof inputRequired.elicit | typeof inputRequired.elicitUrl>
     > = {};
-    for (const [key, {form}] of session.pending) {
-      inputRequests[key] = inputRequired.elicit({
-        message: form.message,
-        requestedSchema: requestedSchemaFor(key, form, client) as never,
-      });
+    for (const [key, ask] of session.pending) {
+      inputRequests[key] =
+        ask.kind === 'url'
+          ? inputRequired.elicitUrl({
+              message: ask.request.message,
+              url: ask.request.url,
+            })
+          : inputRequired.elicit({
+              message: ask.form.message,
+              ...(elicitParamsFor(key, ask.form, client) as {
+                requestedSchema: never;
+              }),
+            });
     }
     const payload: RequestStatePayload = {
       v: 1,
@@ -1916,9 +1970,8 @@ export class MCPServer implements Server {
   ): McpServer {
     // Contributions are re-read per build, so a capability installed (or
     // retracted) after start reaches the next stateless request.
-    const server = new McpServer(this.serverInfo, {
-      capabilities: resolveCapabilities(this.config, this.context),
-    });
+    const capabilities = this.resolvedCapabilities();
+    const server = new McpServer(this.serverInfo, {capabilities});
     this.registerAllOn(server, options.scopes, options.mount);
     const listChanged = options.listChanged ?? false;
     server.server.registerCapabilities({
@@ -2293,6 +2346,7 @@ export class MCPServer implements Server {
         mimeType: r.meta.mimeType,
         ...(r.meta.title !== undefined ? {title: r.meta.title} : {}),
         ...(r.meta.icons ? {icons: r.meta.icons} : {}),
+        ...(r.meta.annotations ? {annotations: r.meta.annotations} : {}),
       })),
     }));
 
@@ -2402,24 +2456,39 @@ export class MCPServer implements Server {
     server.setRequestHandler(
       'events/subscribe',
       {params: anyParams},
-      async (params, extra) =>
-        this.wireError(() => this.subscribeEvent(params, extra, scopes)),
+      async (params, extra) => {
+        const wire = eventsWireFor(requestClientFor(extra));
+        return this.wireError(wire, () =>
+          this.subscribeEvent(params, extra, scopes, wire),
+        );
+      },
     );
     server.setRequestHandler(
       'events/unsubscribe',
       {params: anyParams},
       async (params, extra) =>
-        this.wireError(() => this.unsubscribeEvent(params, extra, scopes)),
+        this.wireError(eventsWireFor(requestClientFor(extra)), () =>
+          this.unsubscribeEvent(params, extra, scopes),
+        ),
     );
   }
 
-  /** Re-express an {@link McpEventError} as the JSON-RPC error it names. */
-  private async wireError<T>(fn: () => Promise<T>): Promise<T> {
+  /**
+   * Re-express an {@link McpEventError} as the JSON-RPC error it names, in
+   * the request's wire profile. The profile is computed by the caller from
+   * the request itself, before anything can throw, so an error raised before
+   * a subscription exists still carries the right code.
+   */
+  private async wireError<T>(
+    wire: EventsWire,
+    fn: () => Promise<T>,
+  ): Promise<T> {
     try {
       return await fn();
     } catch (err) {
       if (err instanceof McpEventError) {
-        throw new ProtocolError(err.code, err.message, err.data);
+        const e = toWireError(wire, err);
+        throw new ProtocolError(e.code, e.message, e.data);
       }
       throw err;
     }
@@ -2527,11 +2596,13 @@ export class MCPServer implements Server {
     raw: unknown,
     extra: ToolRequestExtra,
     scopes?: string[],
+    wire: EventsWire = 'sketch',
   ): Promise<{
     id: string;
     refreshBefore: string | null;
     cursor: string | null;
     truncated: boolean;
+    deliveryStatus?: Record<string, unknown>;
   }> {
     const reqCtx = this.requestContextFor(extra);
     const {user, principal} = await this.eventPrincipal(reqCtx, extra);
@@ -2723,9 +2794,32 @@ export class MCPServer implements Server {
         expiresAt,
         createdAt: existing?.createdAt ?? now,
         refreshedAt: now,
+        // Absent means `sketch`, so a sketch record is stored as before.
+        ...(wire === 'sep' ? {wire} : {}),
       };
       await store.put(sub);
-      return {id, refreshBefore, cursor: null, truncated: false};
+      const result = {id, refreshBefore, cursor: null, truncated: false};
+      // SEP-3415: a refresh reports delivery health. Only a store that
+      // records outcomes can; without one the field is left out.
+      if (wire !== 'sep' || !existing || !store.deliveryStatus) return result;
+      // The grant is already stored. A status read that fails or hangs
+      // must not turn it into an error, and holds this principal's lock
+      // for STORE_IO_TIMEOUT_MS at most.
+      try {
+        const status = await settleWithin(
+          store.deliveryStatus(id),
+          STORE_IO_TIMEOUT_MS,
+          'deliveryStatus',
+        );
+        return {...result, deliveryStatus: toWireDeliveryStatus(status)};
+      } catch (err) {
+        log.warn(
+          'delivery status for %s left out: %s',
+          id,
+          (err as Error).message,
+        );
+        return result;
+      }
     });
   }
 
@@ -2833,7 +2927,7 @@ export class MCPServer implements Server {
     assertUniqueEventNames(this.context);
     // Conflicting or non-constant capability contributions are a startup
     // error too — before any client sees a half-merged surface.
-    const capabilities = resolveCapabilities(this.config, this.context);
+    const capabilities = this.resolvedCapabilities();
     this.registerAllOn(this.mcp);
     // The constructor-built server (`sdkServer`, and stdio under 'legacy')
     // predates any contribution; register the merged set while that is still

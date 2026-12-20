@@ -36,9 +36,12 @@ tracked in the doc headers.
 
 ## Platform upkeep — protocol and dependency tracks
 
-| #    | Proposal                                            | One-liner                                                                                                |
-| ---- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| PU-1 | [MCP `2026-07-28` stateless](mcp-2026-stateless.md) | Adopt the stateless protocol revision: `createMcpHandler`, per-request tool discovery, MRTR — **design** |
+| #     | Proposal                                             | One-liner                                                                                                                                       |
+| ----- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| PU-1  | [MCP `2026-07-28` stateless](mcp-2026-stateless.md)  | Adopt the stateless protocol revision: `createMcpHandler`, per-request tool discovery, MRTR — **design**                                        |
+| PU-2  | [MCP spec + extensions refresh](mcp-spec-2026-12.md) | SDK 2.6.0, Events SEP-3415 alignment, annotations, URL elicitation, Tasks ([survey](mcp-spec-survey-2026-12.md)) — **partly built, unreleased** |
+| PU-2a | [MCP Events push + poll](mcp-events-push.md)         | `events/stream` on the `@event` registry, stream caps, when to adopt the SDK's `EventsExtension` — **design only**                              |
+| PU-2b | [MCP Tasks](mcp-tasks.md)                            | `@tool({task})` on the SDK's `TasksExtension` + `@agentback/messaging` jobs; build on a named trigger — **design only**                         |
 
 ## Exploratory — not part of the reviewed roadmap
 

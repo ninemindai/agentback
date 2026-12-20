@@ -53,6 +53,11 @@ export interface ToolFragmentSpec {
    * decorator prefixes it with `@tool('<name>') on <Class>.<method>:`.
    */
   check?: (resolved: ResolvedToolOptions) => void;
+  /**
+   * Appended to the error raised when one of this fragment's `meta` keys is
+   * already set. Say how to express both in one fragment.
+   */
+  conflictHint?: string;
 }
 
 /**
@@ -85,6 +90,11 @@ export interface ResourceFragmentSpec {
     mimeType?: string;
     meta?: MetaObject;
   }) => void;
+  /**
+   * Appended to the error raised when one of this fragment's `meta` keys is
+   * already set. Say how to express both in one fragment.
+   */
+  conflictHint?: string;
 }
 
 /**
@@ -240,12 +250,16 @@ function mergeMeta(
   into: MetaObject | undefined,
   add: MetaObject | undefined,
   source: string,
+  hint?: string,
 ): MetaObject | undefined {
   if (!add) return into;
   const out: MetaObject = {...(into ?? {})};
   for (const [k, v] of Object.entries(add)) {
     if (k in out) {
-      throw new Error(`meta key '${k}' is set twice (again by ${source})`);
+      throw new Error(
+        `meta key '${k}' is set twice (again by ${source})` +
+          (hint ? `. ${hint}` : ''),
+      );
     }
     out[k] = v;
   }
@@ -349,7 +363,12 @@ export function mergeToolOptions(options: {
     if (fragment.meta) {
       assertJson(fragment.meta, `${source}.meta`);
       assertMetaKeys(fragment.meta, 'link a widget with the ui: option');
-      meta = mergeMeta(meta, structuredClone(fragment.meta), source);
+      meta = mergeMeta(
+        meta,
+        structuredClone(fragment.meta),
+        source,
+        fragment.conflictHint,
+      );
     }
   });
 
@@ -412,7 +431,12 @@ export function mergeResourceMeta(
     if (fragment.meta) {
       assertJson(fragment.meta, `extend[${i}].meta`);
       assertMetaKeys(fragment.meta, reservedUi);
-      meta = mergeMeta(meta, structuredClone(fragment.meta), `extend[${i}]`);
+      meta = mergeMeta(
+        meta,
+        structuredClone(fragment.meta),
+        `extend[${i}]`,
+        fragment.conflictHint,
+      );
     }
   });
   for (const fragment of extend ?? []) fragment.check?.({uri, mimeType, meta});

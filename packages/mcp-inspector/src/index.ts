@@ -416,7 +416,9 @@ export class McpInspectorController {
       {name: 'mcp-inspector', version: '0.0.0'},
       {
         versionNegotiation: {mode: 'auto'},
-        capabilities: {elicitation: {form: {}}},
+        // Both modes: without `url` a tool's `elicit.url` is refused before
+        // anything reaches the page.
+        capabilities: {elicitation: {form: {}, url: {}}},
         inputRequired: {autoFulfill: false},
       },
     );
@@ -428,14 +430,26 @@ export class McpInspectorController {
       if (isInputRequiredResult(result)) {
         const questions: Record<
           string,
-          {message?: string; requestedSchema?: unknown}
+          {
+            message?: string;
+            requestedSchema?: unknown;
+            mode?: 'url';
+            url?: string;
+          }
         > = {};
         for (const [key, req] of Object.entries(result.inputRequests ?? {})) {
           const p = (req as {params?: Record<string, unknown>}).params ?? {};
-          questions[key] = {
-            message: p.message as string | undefined,
-            requestedSchema: p.requestedSchema,
-          };
+          questions[key] =
+            p.mode === 'url'
+              ? {
+                  message: p.message as string | undefined,
+                  mode: 'url',
+                  url: typeof p.url === 'string' ? p.url : undefined,
+                }
+              : {
+                  message: p.message as string | undefined,
+                  requestedSchema: p.requestedSchema,
+                };
         }
         return {
           inputRequired: {

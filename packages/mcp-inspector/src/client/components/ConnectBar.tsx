@@ -91,8 +91,7 @@ export function ConnectBar({
         // Only trust the callback page we served (same origin as this UI).
         if (ev.origin !== window.location.origin) return;
         const d = ev.data as
-          | {source?: string; type?: string; ok?: boolean}
-          | undefined;
+          {source?: string; type?: string; ok?: boolean} | undefined;
         if (d?.source !== 'mcp-connect' || d.type !== 'oauth-complete') return;
         cleanup();
         if (d.ok) resolve();

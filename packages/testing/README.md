@@ -35,7 +35,11 @@ await t.stop(); // or rely on `await using`
 `t.call()` and `MCPServer.callTool` run in-process and cannot answer an
 `elicit.ask`, so they fail with `elicitation_unavailable`. Drive the tool
 through `t.mcp` and answer from the test with `mcpElicit` (`mcpEra` picks the
-protocol era; default is a 2025 `initialize`):
+protocol era; default is a 2025 `initialize`). `mcpElicitUrl` answers a URL
+question (`elicit.url`): it gets `{message, url}` and returns
+`{action: 'accept' | 'decline' | 'cancel'}`. The client declares exactly the
+modes it has handlers for — `mcpElicit` alone means forms only, `mcpElicitUrl`
+alone means URLs only — so a test can pin what a form-only client sees:
 
 ```ts
 await using t = await createTestApp(MyApp, {

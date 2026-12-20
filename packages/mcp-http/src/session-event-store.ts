@@ -12,12 +12,16 @@ import type {
 /**
  * Scope a shared {@link EventStore} to one session.
  *
- * `installMcpHttp` hands the configured `eventStore` to every session, and the
- * SDK names every session's standalone stream `"_GET_stream"`. A store keyed
- * by stream id alone therefore replayed one session's standalone events to
- * another on a `Last-Event-ID` resume. Stream ids are prefixed with the
- * session id on the way in and stripped on the way out, so the transport
- * still sees its own stream names.
+ * `installMcpHttp` hands the configured `eventStore` to every session. Up to
+ * SDK 2.5 the transport named every session's standalone stream
+ * `"_GET_stream"`, so a store keyed by stream id alone replayed one session's
+ * standalone events to another on a `Last-Event-ID` resume. Stream ids are
+ * prefixed with the session id on the way in and stripped on the way out, so
+ * the transport still sees its own stream names.
+ *
+ * SDK 2.6.0 scopes the stream ids it stores by itself. This wrapper stays as
+ * a second check that does not depend on the SDK version: the buffered replay
+ * below is what refuses an event id that resolves to another session.
  *
  * Replay is buffered and forwarded only if the store resolves the id to one
  * of this session's streams: an event id is opaque to this wrapper, so a

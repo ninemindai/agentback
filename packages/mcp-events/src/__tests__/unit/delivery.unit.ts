@@ -434,3 +434,238 @@ describe('WebhookEventDelivery.deliver', () => {
     expect(requests).toHaveLength(0);
   });
 });
+
+describe('SEP-3415 profile, delivery status and verification budgets', () => {
+  it('uses one random msg_ webhook-id for every attempt of a delivery', async () => {
+    const {transport, requests} = scripted(
+      {status: 500, body: ''},
+      {status: 200, body: ''},
+    );
+    const {store, delivery} = await given(transport);
+    const sub = subscription({wire: 'sep'});
+    await store.put(sub);
+    await delivery.deliver(sub, occurrence());
+    await delivery.deliver(sub, occurrence({eventId: 'evt_2'}));
+    await vi.waitFor(() => expect(requests).toHaveLength(3));
+    const byEvent = new Map<string, Set<string>>();
+    for (const r of requests) {
+      const eventId = JSON.parse(r.body).eventId as string;
+      const ids = byEvent.get(eventId) ?? new Set();
+      ids.add(r.headers['webhook-id']!);
+      byEvent.set(eventId, ids);
+      expect(r.headers['webhook-id']).toMatch(/^msg_event_[0-9a-f]{32}$/);
+      expect(await verifyWebhook(SECRET, headersOf(r), r.body)).toBe(true);
+    }
+    // Stable across the retry; different between deliveries.
+    expect([...byEvent.values()].map(s => s.size)).toEqual([1, 1]);
+    expect(byEvent.get('evt_1')).not.toEqual(byEvent.get('evt_2'));
+  });
+
+  it('records each attempt: a failure run, then the success that clears it', async () => {
+    let now = 1_700_000_000_000;
+    const {transport, requests} = scripted(
+      {status: 503, body: ''},
+      new TransportError('timeout', 't'),
+      {status: 200, body: ''},
+    );
+    const seen: unknown[] = [];
+    const {store, delivery} = await given(
+      async req => {
+        now += 1_000;
+        const res = await transport(req).finally(async () => {
+          // What the store held when this attempt began.
+          seen.push(await store.deliveryStatus('sub_1'));
+        });
+        return res;
+      },
+      {now: () => now},
+    );
+    const sub = subscription({expiresAt: null, createdAt: now});
+    await store.put(sub);
+    await delivery.deliver(sub, occurrence());
+    await vi.waitFor(() => expect(requests).toHaveLength(3));
+    await vi.waitFor(async () =>
+      expect(await store.deliveryStatus('sub_1')).toEqual({
+        lastDeliveryAt: 1_700_000_003_000,
+      }),
+    );
+    expect(seen).toEqual([
+      undefined,
+      {lastError: 'http_5xx', failedSince: 1_700_000_001_000},
+      {lastError: 'timeout', failedSince: 1_700_000_001_000},
+    ]);
+  });
+
+  it('delivers when the store keeps no status, or fails to record it', async () => {
+    for (const recordDelivery of [
+      undefined,
+      async () => {
+        throw new Error('store down');
+      },
+    ]) {
+      const {transport, requests} = scripted({status: 204, body: ''});
+      const {store, delivery} = await given(transport);
+      (store as {recordDelivery?: unknown}).recordDelivery = recordDelivery;
+      const results: DeliveryResult[] = [];
+      (
+        delivery as unknown as {opts: {onDeliveryResult: unknown}}
+      ).opts.onDeliveryResult = (r: DeliveryResult) => results.push(r);
+      const sub = subscription();
+      await store.put(sub);
+      await delivery.deliver(sub, occurrence());
+      await vi.waitFor(() => expect(results).toHaveLength(1));
+      expect(results[0]!.outcome).toBe('delivered');
+      expect(requests).toHaveLength(1);
+    }
+  });
+
+  it('terminate sends one signed control envelope and reports a refusal', async () => {
+    const {transport, requests} = scripted(
+      {status: 200, body: ''},
+      {status: 500, body: ''},
+    );
+    const {delivery} = await given(transport);
+    const error = {
+      code: -32024,
+      message: 'Forbidden',
+      data: {reason: 'Access revoked'},
+    };
+    await delivery.terminate(subscription({wire: 'sep'}), error);
+    const req = requests[0]!;
+    expect(JSON.parse(req.body)).toEqual({type: 'terminated', error});
+    expect(req.headers['webhook-id']).toMatch(/^msg_terminated_[0-9a-f]{32}$/);
+    expect(req.headers['x-mcp-subscription-id']).toBe('sub_1');
+    expect(await verifyWebhook(SECRET, headersOf(req), req.body)).toBe(true);
+    await expect(
+      delivery.terminate(subscription({wire: 'sep'}), error),
+    ).rejects.toThrow(/500/);
+    // Not retried.
+    expect(requests).toHaveLength(2);
+    const {signal} = new AbortController();
+    await delivery
+      .terminate(subscription({wire: 'sep'}), error, {signal})
+      .catch(() => {});
+    expect(requests[2]!.signal).toBe(signal);
+  });
+
+  it('terminate signs with the previous secret while it is still valid', async () => {
+    const {transport, requests} = scripted(
+      {status: 200, body: ''},
+      {status: 200, body: ''},
+    );
+    const {delivery} = await given(transport);
+    const error = {code: -32024, message: 'Forbidden'};
+    const old = generateWebhookSecret();
+    await delivery.terminate(
+      subscription({
+        wire: 'sep',
+        previousSecret: {secret: old, until: Date.now() + 60_000},
+      }),
+      error,
+    );
+    const live = requests[0]!;
+    expect(await verifyWebhook(old, headersOf(live), live.body)).toBe(true);
+    expect(await verifyWebhook(SECRET, headersOf(live), live.body)).toBe(true);
+    // Expired: the new secret only.
+    await delivery.terminate(
+      subscription({
+        wire: 'sep',
+        previousSecret: {secret: old, until: Date.now() - 1},
+      }),
+      error,
+    );
+    const late = requests[1]!;
+    expect(await verifyWebhook(old, headersOf(late), late.body)).toBe(false);
+    expect(await verifyWebhook(SECRET, headersOf(late), late.body)).toBe(true);
+  });
+
+  it('an aborted attempt is not recorded as an endpoint failure', async () => {
+    const abort = new AbortController();
+    const {store, delivery} = await given(async () => {
+      // The attempt is aborted while the POST is in flight.
+      abort.abort();
+      throw new TransportError('timeout', 'webhook request aborted');
+    });
+    const sub = subscription();
+    await store.put(sub);
+    await expect(
+      delivery.attempt({
+        data: {subscriptionId: sub.id, eventId: 'e1', body: '{}'},
+        attempt: 0,
+        signal: abort.signal,
+      } as never),
+    ).rejects.toThrow();
+    expect(await store.deliveryStatus(sub.id)).toBeUndefined();
+    // The same failure without an abort is recorded.
+    await expect(
+      delivery.attempt({
+        data: {subscriptionId: sub.id, eventId: 'e2', body: '{}'},
+        attempt: 0,
+        signal: new AbortController().signal,
+      } as never),
+    ).rejects.toThrow();
+    expect(await store.deliveryStatus(sub.id)).toMatchObject({
+      lastError: 'timeout',
+    });
+  });
+
+  it('a hung status write does not hold the delivery worker', async () => {
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+    try {
+      const {transport} = scripted({status: 204, body: ''});
+      const {store, delivery} = await given(transport);
+      // A store that never answers.
+      let called!: () => void;
+      const reached = new Promise<void>(r => (called = r));
+      store.recordDelivery = () => {
+        called();
+        return new Promise<void>(() => {});
+      };
+      const sub = subscription();
+      await store.put(sub);
+      let done = false;
+      void delivery
+        .attempt({
+          data: {subscriptionId: sub.id, eventId: 'e1', body: '{}'},
+          attempt: 0,
+        } as never)
+        .then(() => (done = true));
+      // Signing runs on real time. Wait until the write is in flight, so
+      // the bound's timer is armed before the clock moves.
+      await reached;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(done).toBe(false);
+      // Well past the 2 s bound.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a budget of zero reports the whole window, not NaN', async () => {
+    const store = new InMemorySubscriptionStore();
+    const delivery = new WebhookEventDelivery(
+      echo,
+      new InMemoryJobQueue(),
+      async () => store,
+      {verificationsPerPrincipalPerMinute: 0},
+    );
+    expect(await delivery.verify(target).catch(e => e)).toMatchObject({
+      data: {limit: 'verifications', max: 0, retryAfterMs: 60_000},
+    });
+  });
+
+  it('says when a verification budget frees up', async () => {
+    let now = 1_000_000;
+    const {delivery} = await given(echo, {now: () => now});
+    for (let i = 0; i < 10; i++) {
+      await delivery.verify(target);
+      now += 1_000;
+    }
+    // The oldest attempt was 10 s ago, so a slot opens in 50 s.
+    expect(await delivery.verify(target).catch(e => e)).toMatchObject({
+      data: {limit: 'verifications', max: 10, retryAfterMs: 50_000},
+    });
+  });
+});

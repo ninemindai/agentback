@@ -11,31 +11,38 @@
  */
 
 export {
+  deepLinkEntrypoint,
+  DeepLinkEntrypointIn,
   fileEntrypoint,
   FileEntrypointIn,
   globalEntrypoint,
   openaiUi,
-  settingsEntrypoint,
   threadEntrypoint,
   type OpenAIDisplayMode,
   type OpenAIEntrypoint,
-  type OpenAIQuickAction,
   type OpenAIUiOptions,
 } from './entrypoints.js';
 export {
-  MentionResource,
+  installMentions,
   MentionResourceLink,
   mentionSearch,
   MentionSearchIn,
   MentionSearchOut,
+  type InstallMentionsOptions,
 } from './mentions.js';
-export {displayModes} from './display-modes.js';
+export {
+  displayModes,
+  openaiResourceUi,
+  type OpenAIDisplayModes,
+  type OpenAIUiPermissions,
+} from './display-modes.js';
 export {
   choiceField,
   openaiForm,
   resourceField,
   textField,
   type OpenAIFormField,
+  type OpenAIFormOptions,
   type OpenAIOption,
   type OpenAIResourceOption,
 } from './forms.js';
@@ -50,6 +57,7 @@ export {
 } from './settings.js';
 export {
   OPENAI_EXTENSIONS_META_KEY,
+  OPENAI_MENTIONS_CAPABILITY,
   OPENAI_RESOURCE_META_KEY,
   OPENAI_SETTINGS_CAPABILITY,
   OPENAI_UI_META_KEY,

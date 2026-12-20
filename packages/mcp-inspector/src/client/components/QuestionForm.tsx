@@ -7,15 +7,30 @@ import type {JsonSchema} from '../api';
 import {coerceValue} from '../lib/coerce';
 import {SchemaField} from './SchemaField';
 
-/** One question a tool asked (`elicit.ask`, a `confirm:` prompt). */
+/**
+ * One question a tool asked: a form (`elicit.ask`, a `confirm:` prompt) or
+ * a URL to open (`elicit.url`).
+ */
 export interface Question {
   message?: string;
   requestedSchema?: JsonSchema;
+  mode?: 'url';
+  url?: string;
 }
 
 export type QuestionAnswer =
-  | {action: 'accept'; content: Record<string, unknown>}
-  | {action: 'decline'};
+  {action: 'accept'; content?: Record<string, unknown>} | {action: 'decline'};
+
+/** `url` when it is a link the page may render: http(s) only. */
+function safeHref(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const {protocol} = new URL(url);
+    return protocol === 'https:' || protocol === 'http:' ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * The form for every question a tool asked in one round. Answer submits all
@@ -49,6 +64,11 @@ export function QuestionForm({
   function answer() {
     const out: Record<string, QuestionAnswer> = {};
     for (const k of keys) {
+      // A URL question has no content: accepting agrees to open the link.
+      if (questions[k].mode === 'url') {
+        out[k] = {action: 'accept'};
+        continue;
+      }
       const props = questions[k].requestedSchema?.properties ?? {};
       const content: Record<string, unknown> = {};
       for (const [n, s] of Object.entries(props)) {
@@ -71,6 +91,25 @@ export function QuestionForm({
       <strong>The tool is asking:</strong>
       {keys.map(k => {
         const q = questions[k];
+        if (q.mode === 'url') {
+          const href = safeHref(q.url);
+          return (
+            <fieldset key={k} className="question-set">
+              <legend>{q.message ?? k}</legend>
+              {href ? (
+                <a href={href} target="_blank" rel="noopener noreferrer">
+                  {href}
+                </a>
+              ) : (
+                <code>{q.url ?? '(no URL)'}</code>
+              )}
+              <p className="hint">
+                Answer agrees to open this link. The tool still checks for the
+                result itself.
+              </p>
+            </fieldset>
+          );
+        }
         const props = q.requestedSchema?.properties ?? {};
         return (
           <fieldset key={k} className="question-set">

@@ -115,6 +115,15 @@ class Shop {
     return `fancy ${part}`;
   }
 
+  @tool('extended_only')
+  async extendedOnly(@inject(MCPBindings.ELICIT) elicit: Elicitor) {
+    await elicit.ask('part', {
+      message: 'Which part?',
+      extended: {type: 'object', properties: {part: {type: 'string'}}},
+    });
+    return 'never';
+  }
+
   @tool('plain')
   plain() {
     return 'plain';
@@ -214,14 +223,19 @@ async function connect(
       capabilities: {...(answer ? {elicitation: {}} : {}), ...extraCaps},
     },
   );
-  const seen: {message: string; schema: Record<string, unknown>}[] = [];
+  const seen: {
+    message: string;
+    schema: Record<string, unknown>;
+    meta?: Record<string, unknown>;
+  }[] = [];
   if (answer) {
     client.setRequestHandler('elicitation/create', async req => {
       const p = req.params as {
         message: string;
         requestedSchema: Record<string, unknown>;
+        _meta?: Record<string, unknown>;
       };
-      seen.push({message: p.message, schema: p.requestedSchema});
+      seen.push({message: p.message, schema: p.requestedSchema, meta: p._meta});
       return answer(p.message, p.requestedSchema) as never;
     });
   }
@@ -316,15 +330,15 @@ describe.each(['modern', 'legacy'] as const)('elicit on the %s era', era => {
     expect(errorCode(r)).toBe('elicitation_unavailable');
   });
 
-  it('sends the extended form only to 2026 clients declaring openai/elicitation', async () => {
+  it('sends the extended form under _meta, only to 2026 clients declaring openai/elicitation.form', async () => {
     const server = await boot();
-    const ext = {'openai/elicitation': {}};
+    const withForm = {'openai/elicitation': {form: {}}};
     const plain = await connect(server, era, byMessage);
     const fancy = await connect(
       server,
       era,
       byMessage,
-      era === 'modern' ? {extensions: ext} : {experimental: ext},
+      era === 'modern' ? {extensions: withForm} : {experimental: withForm},
     );
     expect(
       text(await plain.client.callTool({name: 'fancy', arguments: {}})),
@@ -332,19 +346,92 @@ describe.each(['modern', 'legacy'] as const)('elicit on the %s era', era => {
     expect(
       text(await fancy.client.callTool({name: 'fancy', arguments: {}})),
     ).toBe('fancy bolt');
-    expect(plain.seen[0]!.schema).not.toHaveProperty('x-openai-widget');
+    expect(plain.seen[0]!.schema).toMatchObject({
+      properties: {part: {type: 'string'}},
+    });
+    expect(plain.seen[0]!.meta?.['openai/elicitation']).toBeUndefined();
     if (era === 'modern') {
-      // Q1: a top-level vendor key survives to a TS SDK client (property-level
-      // vendor keys are stripped by the client's schema; see the guide).
-      expect(fancy.seen[0]!.schema).toHaveProperty(
-        'x-openai-widget',
-        'part-picker',
-      );
+      // OpenAI spec 0.3.0: an empty core schema, the real one under _meta.
+      // This also pins that the SDK keeps `_meta` on an embedded request.
+      expect(fancy.seen[0]!.schema).toEqual({type: 'object', properties: {}});
+      expect(fancy.seen[0]!.meta?.['openai/elicitation']).toEqual({
+        requestedSchema: {
+          type: 'object',
+          properties: {part: {type: 'string', enum: ['bolt', 'nut']}},
+          required: ['part'],
+          'x-openai-widget': 'part-picker',
+        },
+      });
     } else {
       // A 2025 connection would need `openai/elicitation/create`; the shim
       // sends `elicitation/create`, so the standard form goes instead.
-      expect(fancy.seen[0]!.schema).not.toHaveProperty('x-openai-widget');
+      expect(fancy.seen[0]!.schema).toMatchObject({
+        properties: {part: {type: 'string'}},
+      });
+      expect(fancy.seen[0]!.meta?.['openai/elicitation']).toBeUndefined();
     }
+  });
+
+  it.each([
+    ['without .form', {extensions: {'openai/elicitation': {}}}],
+    [
+      'under experimental only',
+      {experimental: {'openai/elicitation': {form: {}}}},
+    ],
+  ])(
+    'a client declaring openai/elicitation %s is refused an extended-only form',
+    async (_n, caps) => {
+      const server = await boot();
+      const c = await connect(server, era, byMessage, caps);
+      const res = await c.client.callTool({
+        name: 'extended_only',
+        arguments: {},
+      });
+      expect(res.isError).toBe(true);
+      expect(text(res)).toContain('elicitation_unsupported');
+      expect(text(res)).toContain("['openai/elicitation'].form");
+      expect(c.seen).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ['without .form', {extensions: {'openai/elicitation': {}}}],
+    [
+      'under experimental only',
+      {experimental: {'openai/elicitation': {form: {}}}},
+    ],
+  ])(
+    'a client declaring openai/elicitation %s gets the standard form',
+    async (_n, caps) => {
+      const server = await boot();
+      const c = await connect(server, era, byMessage, caps);
+      expect(
+        text(await c.client.callTool({name: 'fancy', arguments: {}})),
+      ).toBe('fancy bolt');
+      expect(c.seen[0]!.schema).toMatchObject({
+        properties: {part: {type: 'string'}},
+      });
+      expect(c.seen[0]!.schema).not.toHaveProperty('x-openai-widget');
+      expect(c.seen[0]!.meta?.['openai/elicitation']).toBeUndefined();
+    },
+  );
+});
+
+describe('elicit — extended forms stay off 2025 connections', () => {
+  it('a 2025 client declaring extensions[openai/elicitation].form gets the standard form', async () => {
+    // The declaration is the 2026 one, but the connection is not: the shim
+    // sends plain `elicitation/create`, where OpenAI reads no `_meta` form.
+    const server = await boot();
+    const c = await connect(server, 'legacy', byMessage, {
+      extensions: {'openai/elicitation': {form: {}}},
+    });
+    expect(text(await c.client.callTool({name: 'fancy', arguments: {}}))).toBe(
+      'fancy bolt',
+    );
+    expect(c.seen[0]!.schema).toMatchObject({
+      properties: {part: {type: 'string'}},
+    });
+    expect(c.seen[0]!.meta?.['openai/elicitation']).toBeUndefined();
   });
 });
 

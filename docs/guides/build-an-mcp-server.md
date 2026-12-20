@@ -81,6 +81,25 @@ export class Docs {
 
 A `string` return is sent as text; a non-string is JSON-stringified.
 
+A resource can carry **annotations**, which a client may use to rank and
+display it. They are hints, never access control:
+
+```ts
+@resource('docs://changelog', {
+  name: 'changelog',
+  mimeType: 'text/markdown',
+  annotations: {
+    audience: ['user'], // 'user' and/or 'assistant'
+    priority: 0.8, // 0 (least) to 1 (most)
+    lastModified: new Date('2026-12-01'), // a Date or an ISO 8601 string
+  },
+})
+changelog() { /* … */ }
+```
+
+They are checked when the decorator is applied and emitted on the
+`resources/list` entry.
+
 ## 3. Run the server
 
 Add `MCPComponent` (it binds `servers.MCPServer`), register your tool classes
@@ -263,13 +282,66 @@ so a constructor gets the app-level default, whose asks always fail.
 - A declined or cancelled answer throws `AgentError` `elicitation_declined`
   (409); an answer that fails the form's schema is `invalid_input` (400).
 - An optional `extended` form (raw JSON Schema) goes only to **2026-era**
-  clients declaring the `openai/elicitation` extension. (On a 2025 connection
-  OpenAI's forms use their own `openai/elicitation/create` method, which the
-  SDK shim does not send, so those clients get `standard`.) Its answer is still validated against
-  `standard`. TS SDK clients drop vendor keys on individual properties but keep
-  top-level ones.
+  clients declaring `capabilities.extensions["openai/elicitation"].form`. It
+  travels under `_meta["openai/elicitation"].requestedSchema`, beside an empty
+  core schema, as OpenAI's spec 0.3.0 requires. (On a 2025 connection OpenAI's
+  forms use their own `openai/elicitation/create` method, which the SDK shim
+  does not send, so those clients get `standard`.) Its answer is still
+  validated against `standard`.
 - If your tool catches errors, let the suspend signal through:
   `if (isInputRequired(e)) throw e`.
+
+### Ask the user to open a URL
+
+Some steps must happen on a page, not in a form: an OAuth consent, a payment,
+a credential the server must not see. `elicit.url` asks the client to open
+that page. The link goes to the client and never into the tool result, so the
+model does not see it.
+
+```ts
+@tool('share_calendar')
+async shareCalendar(@inject(MCPBindings.ELICIT) elicit: Elicitor) {
+  if (!(await this.grants.has(userId))) {           // 1. look the outcome up
+    await elicit.url('consent', {                   // 2. ask only if missing
+      message: 'Open this page to share your calendar.',
+      url: `https://app.example.com/consent?state=${state}`,
+    });
+    if (!(await this.grants.has(userId))) {         // 3. look it up again
+      throw new AgentError('Access is not granted yet. Run the tool again.', {
+        code: 'consent_pending', status: 409, retryable: true,
+      });                                           // 4. still missing: retryable
+    }
+  }
+  return this.calendar.events(userId);
+}
+```
+
+**Accepting is not finishing.** `elicit.url` resolves when the user agrees to
+open the link. The page may still be open. So the tool looks the outcome up
+before it asks, and again after. Without the first check the user is asked
+again on every call; without the second the tool acts on a grant that does
+not exist.
+
+- Keep the URL the same in every round. The tool body runs again from the
+  top after the accept, and the accept is stored by key, not by URL. A value
+  made new on each run (a random `state`) is not the one the user opened.
+  Derive it from the input or from a stored record. Do not make it with
+  `elicit.once`: that result can be replayed, so it must not carry a
+  single-use or authorization value.
+- A decline or a cancel throws `elicitation_declined`, as a form does.
+- The URL must be absolute and `https:`. `http:` is allowed for `localhost`
+  and loopback addresses only.
+- The client must declare `capabilities.elicitation.url`. Otherwise the call
+  fails with `elicitation_unavailable`, and the message names that path. Do
+  not fall back to returning the link as text: that puts it in front of the
+  model, which is what `elicit.url` exists to prevent.
+- A call through `@agentback/mcp-host` cannot ask by URL: the gateway declares
+  forms only.
+- Put only an unguessable, single-purpose `state` in the URL. The client and
+  the user both see it.
+
+`examples/hello-console` runs this with no credentials: run `share_calendar`
+in the inspector, open the link, press Answer.
 
 Who can be asked:
 
@@ -325,7 +397,10 @@ it('asks which part', async () => {
 });
 ```
 
-Answer `{action: 'decline'}` to test the `elicitation_declined` path.
+Answer `{action: 'decline'}` to test the `elicitation_declined` path. For a
+URL question pass `mcpElicitUrl: req => ({action: 'accept'})`; `req` carries
+`message` and `url`. The test client declares exactly the modes you pass
+handlers for, so `mcpElicitUrl` alone builds a client that cannot show forms.
 
 This API is **experimental** (phase 2 of
 [P1-7](../proposals/host-extensions.md)).

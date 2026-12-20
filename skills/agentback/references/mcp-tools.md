@@ -156,7 +156,17 @@ or `elicit.askAll({...})`. **Experimental.**
   `callTool` get `elicitation_unavailable`.
 - Declined/cancelled → `elicitation_declined`; schema-invalid answer →
   `invalid_input`; only an `extended` form for a client that is not 2026-era
-  with `openai/elicitation` → `elicitation_unsupported`.
+  with `extensions["openai/elicitation"].form` → `elicitation_unsupported`.
+- **`await elicit.url(key, {message, url})`** asks the client to open a page
+  (OAuth consent, payment). The link never enters the tool result. It resolves
+  on accept, and **accept is not completion**: look the outcome up, ask only
+  if missing, look it up again, else throw a retryable `AgentError`. `https:`
+  only (`http:` on loopback). Needs `capabilities.elicitation.url`; without it
+  → `elicitation_unavailable` naming the path. Never return the link as text
+  instead. Not available through `mcp-host`.
+- Modes are separate: `clientElicitModes(client)` → `{form, url}`. A bare
+  `elicitation: {}` means forms only; a `{url: {}}`-only client gets
+  `elicitation_unavailable` for `ask` and the token dance for `confirm:`.
 - Guards throw (`ElicitMisuseError` or a swallowed-signal error): catching the
   signal without `if (isInputRequired(e)) throw e`, asking after a stream tool
   yielded, the reserved key `confirm`, a repeated key, a non-flat form.
@@ -178,7 +188,9 @@ or `elicit.askAll({...})`. **Experimental.**
   `REQUEST_MOUNT` — the request's frozen `_meta` and its HTTP mount.
 - Dispatch hooks see `info.inputRequired` after `next()`; metering bills only
   the final round. Agents/CLI projections exclude ELICIT-injecting tools.
-- Test with `createTestApp(App, {mcpEra: 'modern', mcpElicit: answerFn})`.
+- Test with `createTestApp(App, {mcpEra: 'modern', mcpElicit: answerFn})`;
+  `mcpElicitUrl: req => ({action: 'accept'})` answers URL questions. The test
+  client declares only the modes it has handlers for.
 
 ### `confirm:` — dangerous tools
 
@@ -265,6 +277,11 @@ class WeatherTools {
 
 Resources and prompts have no Zod validation on their return values; the
 framework JSON-serializes any non-string result.
+
+`@resource(..., {annotations: {audience?, priority?, lastModified?}})` (also on
+`@appResource`) emits MCP resource annotations on the `resources/list` entry:
+`audience` ⊆ `['user', 'assistant']`, `priority` 0–1, `lastModified` a `Date`
+or ISO 8601 string. Checked at decoration. Hints only, never access control.
 
 ## MCP Apps Widgets (`ui:`)
 
@@ -380,15 +397,30 @@ const sidebar = toolFragment({
 
 ChatGPT — `@agentback/mcp-openai` (experimental, tracks OpenAI's spec):
 
-- `openaiUi({entrypoints: [{type: 'global'|'thread'|'settings'|'file', …}]})`
-  (or `globalEntrypoint()` etc.) — needs `ui.resourceUri`; `{}` must pass the
-  `input:` (file: `FileEntrypointIn`). **One `openaiUi` per tool** — two would
-  set `openai/ui` twice.
-- `mentionSearch()` with `input: MentionSearchIn, output: MentionSearchOut`.
-- `displayModes({preferred, available})` on `@appResource` (no `pip`).
-- `openaiForm({...textField/choiceField/resourceField})` → the `extended` of
-  `elicit.ask` (2026 clients with `openai/elicitation` only; `standard` must
-  accept what it submits).
+- Tracks spec **0.3.0**. `openaiUi({entrypoints: [{type:
+'global'|'thread'|'file'|'deepLink', …}]})` (or `globalEntrypoint()`,
+  `deepLinkEntrypoint({patterns})` etc.) — needs `ui.resourceUri`; `{}` must
+  pass the `input:` (file: `FileEntrypointIn`; deepLink:
+  `DeepLinkEntrypointIn`, patterns http(s) + a real hostname, `*.` leading
+  only). **One `openaiUi` per tool** — two would set `openai/ui` twice.
+  Removed, and refused with the replacement named: the `settings` entrypoint
+  (→ `installSettings`), `quickAction`, `preferredModelDisplayMode`
+  (→ `openaiResourceUi`).
+- `mentionSearch()` with `input: MentionSearchIn, output: MentionSearchOut`
+  (items are **resource links only**) **plus**
+  `installMentions(app, {searchTool, searchHint?})`, which advertises
+  `openai/mentions` and checks at `start()` that the tool exists and carries
+  the fragment.
+- `openaiResourceUi({displayModes?, permissions?})` on `@appResource` (no
+  `pip`; permissions `localNetwork` / `loopbackNetwork`). `displayModes(x)`
+  is shorthand. **One per resource.**
+- `openaiForm({...textField/choiceField/resourceField}, {required?, groups?,
+acceptOptions?})` → the `extended` of `elicit.ask` (2026 clients declaring
+  `extensions["openai/elicitation"].form` only; `standard` must accept what
+  it submits). `groups` = steps; `acceptOptions` = a single-choice field
+  whose options become the accept buttons.
+- A settings layout `{kind: 'tool', tool}` has no `title`: the button shows
+  the tool's own `title`.
 - `resourcePath(ctx, {roots})` — confined `_meta["openai/resource"].path`;
   refused over HTTP unless `allowHttp`.
 - `installSettings(app, {schema, store, layout})` — `settings_read` /

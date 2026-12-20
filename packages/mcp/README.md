@@ -12,9 +12,9 @@ pnpm add @agentback/mcp zod
 
 - `@mcpServer()` — class decorator; shorthand for `@bind({tags:{mcpServer:true}})`. Marks the class as a tool/resource/prompt contributor.
 - `@tool(name, {input?, output?, description?, title?, scope?, confirm?, ui?, icons?, annotations?, extend?})` — method decorator. `input` and `output` are `ZodObject` schemas. When `input` is set, slot 0 of the method is the validated `z.infer<typeof input>` bundle; `@inject(...)` lives at slot 1+. When `output` is set, the return type is constrained at compile time and validated at runtime.
-- `@resource(uri, {name?, description?, mimeType?, title?, icons?, extend?})` — method decorator. Method return value is wrapped in the MCP `{contents:[…]}` shape; return `resourceContent({text} | {blob}, {mimeType?, meta?})` items for binary content or per-call `_meta`.
+- `@resource(uri, {name?, description?, mimeType?, title?, icons?, annotations?, extend?})` — method decorator. `annotations: {audience?, priority?, lastModified?}` (also on `@appResource`) are MCP resource annotations on the `resources/list` entry, checked at decoration: hints, never access control. Method return value is wrapped in the MCP `{contents:[…]}` shape; return `resourceContent({text} | {blob}, {mimeType?, meta?})` items for binary content or per-call `_meta`.
 - `@appResource(uri, {csp?, permissions?, domain?, prefersBorder?, title?, icons?, extend?})` — an MCP Apps (SEP-1865) widget resource: fixes the `text/html;profile=mcp-app` MIME type, requires a `ui://` URI, and emits the typed `_meta.ui` on the `resources/read` content item.
-- Elicitation (**experimental**) — `@inject(MCPBindings.ELICIT) elicit: Elicitor`, then `await elicit.ask(key, {message, standard: FlatZodObject, extended?})` / `elicit.askAll({...})` asks the user mid-call, and `elicit.once(key, fn)` runs expensive pre-ask work once per call (its JSON result replays from the envelope; never a secret, 32 KiB cap). The tool re-runs from the top each round; answers replay from a signed `requestState` envelope (`MCPBindings.REQUEST_STATE_KEY` — bind one shared key across instances). Works for 2026 clients and 2025 sessions/stdio that declared `elicitation`; others get `elicitation_unavailable`. `MCPBindings.REQUEST_CLIENT` (`{era, capabilities?, info?, canRoundTrip}`) and `hasClientExtension()` describe the caller; `serveTransport(transport)` serves both eras over any transport. See [build-an-mcp-server.md](../../docs/guides/build-an-mcp-server.md#ask-the-user-mid-call-elicitation).
+- Elicitation (**experimental**) — `@inject(MCPBindings.ELICIT) elicit: Elicitor`, then `await elicit.ask(key, {message, standard: FlatZodObject, extended?})` / `elicit.askAll({...})` asks the user mid-call, and `elicit.once(key, fn)` runs expensive pre-ask work once per call (its JSON result replays from the envelope; never a secret, 32 KiB cap). The tool re-runs from the top each round; answers replay from a signed `requestState` envelope (`MCPBindings.REQUEST_STATE_KEY` — bind one shared key across instances). Works for 2026 clients and 2025 sessions/stdio that declared `elicitation`; others get `elicitation_unavailable`. `await elicit.url(key, {message, url})` asks the client to open a page (consent, payment) without putting the link in the result; accept is not completion, so look the outcome up before and after. It needs `capabilities.elicitation.url`, and `clientElicitModes(client)` reads which of form and URL a client can show. `MCPBindings.REQUEST_CLIENT` (`{era, capabilities?, info?, canRoundTrip}`) and `hasClientExtension()` describe the caller; `serveTransport(transport)` serves both eras over any transport. See [build-an-mcp-server.md](../../docs/guides/build-an-mcp-server.md#ask-the-user-mid-call-elicitation).
 - Host extensions — `toolFragment({ui?, annotations?, meta?, check?})` / `resourceFragment({meta?, check?})` carry host-specific `_meta` (ChatGPT `openai/*`, …) via `extend:`, checked when the decorator is applied; `MCPServerConfig.{title, icons, websiteUrl, capabilities}` sets server info and `capabilities.extensions`/`experimental`. **Experimental:** `toolFragment`, `resourceFragment`, `@appResource` and `resourceContent` may change in a minor release. Non-`ui` `_meta` keys need a vendor prefix (`openai/x`, `com.example/x`); there is no opt-out before phase 3. `capabilities` accepts only `extensions`/`experimental`; `contributeCapabilities(app, {extensions?, experimental?})` adds more from code (an `MCP_CAPABILITIES` contribution, constant-bound, returns an `Installed`; an entry declared differently elsewhere throws at the call, and `start()` re-checks). `@appResource({domain: fn})` resolves the widget domain per `resources/read` from `{client, mount, meta, request, context}`. Per request, `MCPBindings.REQUEST_META` is the frozen `params._meta` and `MCPBindings.REQUEST_MOUNT` the HTTP mount (`{path, host?}`, set by `installMcpHttp({host})`) — client-asserted and server-configured respectively. `callTool(name, input, {simulate: {client?, mount?, meta?}})` / `readResource(name, {simulate})` bind those per call to preview a host's presentation (never opens a round trip). `isSynthesizedPrincipal(user)` tells a principal `authInfoToPrincipals` synthesized from a token's `clientId` (the host app, shared by its users); `isVerifiedPrincipal(user)` is the check for per-user state: false for that, the `anonymous` strategy's `$anonymous`, and the `localPrincipal` fallback (bound as a marked copy). Duplicate tool names throw at `start()`. `buildServer()` never throws on them: a duplicate mounted later (a `perSession` binder, a plugin) is served root-nearest first, so an app-level tool wins, and the conflict is logged once. If the winner is scope-hidden from a caller, the name is hidden, not served by the loser. To replace an app tool, unbind it — shadowing is not supported. `servedTools()` / `toolConflicts()` show what a runtime duplicate suppressed (also in `toolCostReport().suppressed` and the inspector). A child binding with the same key overrides its parent (container semantics), and the same class bound at app and child level resolves through the nearest binding. See [docs/guides/mcp-apps-widgets.md](../../docs/guides/mcp-apps-widgets.md#host-extensions-chatgpt-claude).
 - `@prompt(name, {description?})` — method decorator. Method return value is wrapped in the MCP `{messages:[…]}` shape.
 - `@event(name, {payload, input?, description?, title?, scope?})` — method decorator declaring an **MCP Events** event type (see [MCP Events](#mcp-events)). The method is the subscription filter `match(args, data)`.
@@ -135,13 +135,13 @@ Notes:
 
 ## MCP Events
 
-> **Experimental:** `@event`, `events/*` and `@agentback/mcp-events` track the
-> MCP Events WG sketch and OpenAI's webhook subset, and may change in a minor
-> release.
+> **Experimental:** `@event`, `events/*` and `@agentback/mcp-events` track
+> SEP-3415 and OpenAI's webhook subset, and may change in a minor release.
 
 `@event` declares an event type a client can subscribe to by webhook
-(`events/list`, `events/subscribe`, `events/unsubscribe`, plus a top-level
-`capabilities.events`). It is the `@tool` shape — a name and Zod schemas —
+(`events/list`, `events/subscribe`, `events/unsubscribe`). The capability is
+advertised top-level (`capabilities.events`, where ChatGPT reads it) and under
+`capabilities.extensions["io.modelcontextprotocol/events"]` (SEP-3415). It is the `@tool` shape — a name and Zod schemas —
 and the method is the server-side filter:
 
 ```ts
@@ -175,7 +175,13 @@ Webhooks signing, retries — is `@agentback/mcp-events` (`installMcpEvents`);
 until it is installed, `events/subscribe` answers `-32014 Unsupported`.
 Subscribing requires an authenticated, per-user principal — `AuthInfo.extra.user`
 or `extra.sub`, never the OAuth `clientId`; `localPrincipal` only off HTTP —
-and `-32012` otherwise. See
+and `-32012` otherwise.
+
+Two wire profiles, picked per request by `eventsWireFor(client)`: **`sep`**
+(SEP-3415: codes `-32023`…`-32027`, `deliveryStatus` on a refresh, a
+`terminated` message on revocation) for a 2026-07-28 client that declares the
+extension, and **`sketch`** (the codes above) for everyone else. `sketch` is
+the default and its bytes are unchanged. See
 [docs/guides/mcp-events.md](../../docs/guides/mcp-events.md).
 
 ## List changes

@@ -53,7 +53,7 @@ function forbidden(message: string): AgentError {
  *
  * Node-only: it imports `node:fs` and `node:path` when called.
  *
- * @experimental Tracks OpenAI's MCP extensions spec (0.1.x).
+ * @experimental Tracks OpenAI's MCP extensions spec (0.3.0).
  */
 export async function resourcePath(
   source: Context | Source,

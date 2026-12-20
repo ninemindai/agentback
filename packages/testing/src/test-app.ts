@@ -57,6 +57,20 @@ export interface TestAppOptions {
         | {action: 'accept'; content: Record<string, ElicitValue>}
         | {action: 'decline' | 'cancel'}
       >;
+  /**
+   * Answer URL-mode elicitation (`elicit.url`) on the in-memory MCP client.
+   * What the client declares follows the options given: `mcpElicit` alone
+   * declares `elicitation: {form: {}}`, this alone declares `{url: {}}`
+   * (a url-only client), and both declare both.
+   */
+  mcpElicitUrl?: (request: {
+    message: string;
+    url: string;
+    /** Present on a 2025-era session, where the revision requires it. */
+    elicitationId?: string;
+  }) =>
+    | {action: 'accept' | 'decline' | 'cancel'}
+    | Promise<{action: 'accept' | 'decline' | 'cancel'}>;
 }
 
 /** A value an elicitation form field can hold. */
@@ -219,17 +233,52 @@ export async function createTestApp<A extends Application>(
         ...(options.mcpEra === 'modern'
           ? {versionNegotiation: {mode: 'auto' as const}}
           : {}),
-        ...(options.mcpElicit ? {capabilities: {elicitation: {}}} : {}),
+        ...(options.mcpElicit || options.mcpElicitUrl
+          ? {
+              capabilities: {
+                elicitation: {
+                  ...(options.mcpElicit ? {form: {}} : {}),
+                  ...(options.mcpElicitUrl ? {url: {}} : {}),
+                },
+              },
+            }
+          : {}),
       },
     );
-    if (options.mcpElicit) {
-      const answer = options.mcpElicit;
+    if (options.mcpElicit || options.mcpElicitUrl) {
+      const {mcpElicit, mcpElicitUrl} = options;
+      // One handler for both modes, as a real client has: it dispatches on
+      // `params.mode`.
       sdk.setRequestHandler('elicitation/create', async request => {
         const params = request.params as {
+          mode?: string;
           message: string;
+          url?: string;
+          elicitationId?: string;
           requestedSchema?: Record<string, unknown>;
         };
-        return answer({
+        if (params.mode === 'url') {
+          if (!mcpElicitUrl) {
+            throw new Error(
+              'createTestApp: the server sent a URL elicitation but ' +
+                'mcpElicitUrl is not set',
+            );
+          }
+          return mcpElicitUrl({
+            message: params.message,
+            url: params.url ?? '',
+            ...(params.elicitationId !== undefined
+              ? {elicitationId: params.elicitationId}
+              : {}),
+          });
+        }
+        if (!mcpElicit) {
+          throw new Error(
+            'createTestApp: the server sent a form elicitation but ' +
+              'mcpElicit is not set',
+          );
+        }
+        return mcpElicit({
           message: params.message,
           requestedSchema: params.requestedSchema ?? {},
         });
