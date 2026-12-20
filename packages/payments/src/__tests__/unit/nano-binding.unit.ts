@@ -21,6 +21,7 @@ const MERCHANT =
 const BURN =
   'nano_1111111111111111111111111111111111111111111111111111hifc8npp';
 const PAYER = BURN;
+const MERCHANT_XRB = `xrb_${MERCHANT.slice(5)}`;
 
 const XNO = 10n ** 30n;
 const PRICE = (XNO / 100n).toString(); // 0.01 XNO
@@ -89,12 +90,31 @@ function payment(payload: Record<string, unknown>): string {
 describe('nanoOrderCommitment', () => {
   it('matches the xno-binding v1 option C vector', () => {
     // docs/BINDING-STANDARD.md in dhyabi2/xno-call-binding: burn payTo,
-    // 0.05 XNO, order id "order-0001".
+    // 0.05 XNO, order id "order-0001". That id checks the hash only: it is
+    // shorter than the 22 characters isValidNanoOrderId requires, so a send
+    // bound to it is refused. Do not copy it into a client.
+    expect(isValidNanoOrderId('order-0001')).toBe(false);
     const rep = nanoOrderCommitment('order-0001', BURN, (XNO / 20n).toString());
     expect(rep).toBe(
       'nano_33q9dassq66es6mcay83n5kypqgpzjikr9bkc9ope9xch1borfphgehj4ozj',
     );
     expect(isValidNanoAddress(rep)).toBe(true);
+  });
+
+  it('matches a vector whose order id passes the validator', () => {
+    // Same burn payTo and 0.05 XNO; computed independently with Python's
+    // hashlib (sha256, blake2b-40 checksum) and the Nano base32 alphabet.
+    const id = 'order-0001-xno-binding-v1';
+    expect(isValidNanoOrderId(id)).toBe(true);
+    expect(nanoOrderCommitment(id, BURN, (XNO / 20n).toString())).toBe(
+      'nano_14it6ixfhzzfb731s474cfusq8yb995n5zmy7187dj9z3q3t6q996bout556',
+    );
+  });
+
+  it('hashes a legacy xrb_ payTo in its nano_ form', () => {
+    expect(nanoOrderCommitment(ORDER, MERCHANT_XRB, PRICE)).toBe(
+      nanoOrderCommitment(ORDER, MERCHANT, PRICE),
+    );
   });
 
   it('changes with the order, the destination and the price', () => {
@@ -183,6 +203,31 @@ describe('NanoFacilitator with a bound requirement', () => {
       valid: false,
       reason: 'nano: malformed order id',
     });
+  });
+
+  it('accepts a hand-built requirement with a legacy xrb_ payTo', async () => {
+    // Not built by nanoRequirement, so payTo stays as written; the client
+    // commits to the advertised xrb_ string.
+    const req = {...BOUND, payTo: MERCHANT_XRB};
+    expect(isValidNanoAddress(MERCHANT_XRB)).toBe(true);
+    const send = block({
+      representative: nanoOrderCommitment(ORDER, MERCHANT_XRB, PRICE),
+    });
+    const fac = facilitator(send);
+    const pay = payment({blockHash: SEND, orderId: ORDER});
+    expect(await fac.verify(pay, [req])).toEqual({valid: true});
+    expect((await fac.settle(pay, [req])).success).toBe(true);
+  });
+
+  it('refuses a requirement naming a binding it does not know', async () => {
+    const fac = facilitator(block({}));
+    for (const binding of ['xno-binding/v2/rep', 'xno-binding/v1/REP', '']) {
+      const req = {...BOUND, extra: {binding}};
+      expect(await fac.verify(payment({blockHash: SEND}), [req])).toEqual({
+        valid: false,
+        reason: 'nano: unknown binding',
+      });
+    }
   });
 
   it('pays once per block even with the right order id', async () => {

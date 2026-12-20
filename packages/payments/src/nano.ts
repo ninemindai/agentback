@@ -379,6 +379,10 @@ export class NanoFacilitator implements X402Facilitator {
         continue;
       }
       if (normalizeAccount(req.payTo) !== dest) continue;
+      if (unknownBinding(req)) {
+        reason = 'nano: unknown binding';
+        continue;
+      }
       if (!RAW_RE.test(req.maxAmountRequired)) {
         reason = 'nano: invalid maxAmountRequired';
         continue;
@@ -502,6 +506,10 @@ export function isValidNanoOrderId(orderId: unknown): orderId is string {
  * amountRaw)`. The payer signs the block, so the commitment covers the order,
  * the destination and the exact price; someone who sees the block on the
  * ledger cannot present it without the order id.
+ *
+ * `payTo` is hashed in its `nano_` form: a legacy `xrb_` address is rewritten
+ * to `nano_` first, so the payer and the verifier reach the same commitment
+ * whichever prefix the requirement advertises.
  */
 export function nanoOrderCommitment(
   orderId: string,
@@ -509,13 +517,26 @@ export function nanoOrderCommitment(
   amountRaw: string,
 ): string {
   const key = createHash('sha256')
-    .update(`${NANO_BINDING_V1}|${orderId}|${payTo}|${amountRaw}`, 'utf8')
+    .update(
+      `${NANO_BINDING_V1}|${orderId}|${normalizeAccount(payTo)}|${amountRaw}`,
+      'utf8',
+    )
     .digest();
   return encodeNanoAccount(new Uint8Array(key));
 }
 
 function requiresBinding(req: PaymentRequirements): boolean {
   return req.extra?.binding === NANO_BINDING_V1;
+}
+
+/**
+ * Whether `req` names a binding this facilitator does not implement (a typo,
+ * or a later version). Such a requirement is refused rather than treated as
+ * unbound, which would accept a bare block hash.
+ */
+function unknownBinding(req: PaymentRequirements): boolean {
+  const binding = req.extra?.binding;
+  return binding !== undefined && binding !== NANO_BINDING_V1;
 }
 
 /** Why a send does not meet a binding requirement, or `undefined` if it does. */
@@ -532,7 +553,7 @@ function bindingRefusal(
   }
   const commitment = nanoOrderCommitment(
     orderId,
-    normalizeAccount(req.payTo),
+    req.payTo,
     req.maxAmountRequired,
   );
   const rep = normalizeAccount(block.contents.representative ?? '');
