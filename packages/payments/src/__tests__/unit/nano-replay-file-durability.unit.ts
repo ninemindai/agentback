@@ -32,6 +32,11 @@ const {FileNanoReplayStore} = await import('../../fs/nano-replay-file.js');
 
 const A = 'A'.repeat(64);
 
+/** Flushes of the claims file and its directory, not of the lock's temp. */
+function claimFlushes(): string[] {
+  return flushed.filter(p => !p.includes('.lock.'));
+}
+
 function claimsPath(): string {
   return join(fs.mkdtempSync(join(tmpdir(), 'nano-claims-')), 'claims.txt');
 }
@@ -46,7 +51,25 @@ describe.skipIf(process.platform === 'win32')(
     it('flushes the parent directory after creating the file', () => {
       const path = claimsPath();
       const store = new FileNanoReplayStore(path);
-      expect(flushed).toEqual([path, dirname(path)]);
+      expect(claimFlushes()).toEqual([path, dirname(path)]);
+      store.close();
+    });
+
+    it('flushes the parent directory when it opens an existing file', () => {
+      // An earlier boot may have died between creating the file and
+      // flushing its directory.
+      const path = claimsPath();
+      fs.writeFileSync(path, `${A}\n`);
+      const store = new FileNanoReplayStore(path);
+      expect(claimFlushes()).toEqual([dirname(path)]);
+      store.close();
+    });
+
+    it('flushes the lock before linking it into place', () => {
+      const path = claimsPath();
+      const store = new FileNanoReplayStore(path);
+      expect(flushed[0]).toMatch(/claims\.txt\.lock\.\d+-\d+\.tmp$/);
+      expect(fs.readFileSync(`${path}.lock`, 'utf8')).toMatch(/^\d+ .+\n$/);
       store.close();
     });
 
@@ -54,7 +77,11 @@ describe.skipIf(process.platform === 'win32')(
       const path = claimsPath();
       fs.writeFileSync(path, `${A}\n${A.slice(0, 9)}`);
       const store = new FileNanoReplayStore(path);
-      expect(flushed).toEqual([`${path}.tmp`, dirname(path)]);
+      expect(claimFlushes()).toEqual([
+        dirname(path),
+        `${path}.tmp`,
+        dirname(path),
+      ]);
       expect(fs.readFileSync(path, 'utf8')).toBe(`${A}\n`);
       store.close();
     });
