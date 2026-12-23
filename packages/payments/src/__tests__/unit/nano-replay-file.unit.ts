@@ -13,7 +13,7 @@ import {
 import {hostname, tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {Worker} from 'node:worker_threads';
-import {describe, it, expect} from 'vitest';
+import {describe, it, expect, vi} from 'vitest';
 import {
   NANO_MAINNET,
   NanoFacilitator,
@@ -253,6 +253,37 @@ describe('FileNanoReplayStore lock', () => {
       `4194305 ${hostname()}\n`,
     );
     expect(existsSync(`${path}.lock.breaking`)).toBe(true);
+  });
+
+  it('keeps a stale-looking lock whose owner is alive when it is re-checked', () => {
+    const path = claimsPath();
+    const owner = `4194305 ${hostname()}\n`;
+    writeFileSync(`${path}.lock`, owner);
+    // The owner looks gone on the first check and answers when the lock is
+    // read again under the guard (its pid now belongs to a live process).
+    // Whether or not that process is the owner, the lock is not removed.
+    const realKill = process.kill.bind(process);
+    let checks = 0;
+    const kill = vi
+      .spyOn(process, 'kill')
+      .mockImplementation((pid: number, signal?: string | number) => {
+        if (pid !== 4194305) return realKill(pid, signal);
+        checks++;
+        if (checks === 1) {
+          throw Object.assign(new Error('kill ESRCH'), {code: 'ESRCH'});
+        }
+        return true;
+      });
+    try {
+      expect(() => new FileNanoReplayStore(path)).toThrow(
+        /is held \(pid 4194305\)/,
+      );
+    } finally {
+      kill.mockRestore();
+    }
+    expect(checks).toBeGreaterThanOrEqual(2);
+    expect(readFileSync(`${path}.lock`, 'utf8')).toBe(owner);
+    expect(existsSync(`${path}.lock.breaking`)).toBe(false);
   });
 
   it('leaves no temp or breaking file behind after a takeover', () => {
