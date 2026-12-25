@@ -1,6 +1,6 @@
 {
   "name": "@agentback/mcp-openai",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Typed ChatGPT (OpenAI MCP extensions) adapters for @agentback/mcp: entrypoints, mentions, display modes, extended forms, file paths and structured settings.",
   "type": "module",
   "main": "dist/index.js",
