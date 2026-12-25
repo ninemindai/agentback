@@ -329,8 +329,12 @@ function breakStaleLock(lockPath: string, stale: string): void {
       throw err;
     }
     // Still the lock judged stale: only a breaker removes a lock that exists
-    // and its owner is gone, so it cannot change before the unlink.
-    if (current === stale) unlinkSync(lockPath);
+    // and its owner is gone, so it cannot change before the unlink. Its owner
+    // is checked once more here, under the guard: if it is alive now, the
+    // lock is left in place and the caller's next attempt reports it as held.
+    if (current === stale && liveOwner(lockPath, current) === undefined) {
+      unlinkSync(lockPath);
+    }
   } finally {
     unlinkSync(breaking);
   }

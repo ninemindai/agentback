@@ -173,6 +173,9 @@ because its owner cannot be checked (containers that get a new host name on
 each restart hit this after a crash). The lock protects
 processes on one host and local filesystem; it does not hold across hosts on
 NFS or other network filesystems. Several instances still need a shared store.
+The lock is linked into place with a hard link (`linkSync`), so the claims
+file's directory must be on a filesystem that supports hard links: on one that
+does not (exFAT, FAT32, some SMB shares) the constructor throws at boot.
 
 ```ts
 import {FileNanoReplayStore} from '@agentback/payments/fs';
