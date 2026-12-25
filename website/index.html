@@ -451,8 +451,8 @@
             <h3>Per-call pricing</h3>
             <p>
               <code>@price('$0.001')</code> meters a route or tool; the price
-              gate refuses unpaid calls with an x402/MPP challenge. Stripe
-              metered billing from the same usage log.
+              gate refuses unpaid calls with an x402/MPP challenge, paid in USDC
+              or Nano. Stripe metered billing from the same usage log.
             </p>
             <a href="docs/architecture/metering-and-payments.html"
               >Metering &amp; payments →</a
@@ -489,6 +489,50 @@
             </p>
             <a href="docs/guides/deploy-to-production.html"
               >Deploy to production →</a
+            >
+          </article>
+          <article>
+            <h3>Ask the user mid-call</h3>
+            <p>
+              <code>elicit.ask</code> puts a typed form in front of the user,
+              and <code>elicit.url</code> asks them to open a consent or payment
+              page. One tool body serves both MCP protocol eras.
+            </p>
+            <a
+              href="docs/guides/build-an-mcp-server.html#ask-the-user-mid-call-elicitation"
+              >Elicitation →</a
+            >
+          </article>
+          <article>
+            <h3>Widgets &amp; host extensions</h3>
+            <p>
+              <code>@tool({ui})</code> ships an MCP Apps widget. Checked
+              <code>_meta</code> seams carry ChatGPT and Claude metadata, with
+              typed ChatGPT adapters in <code>@agentback/mcp-openai</code>.
+            </p>
+            <a href="docs/guides/mcp-apps-widgets.html"
+              >MCP Apps &amp; host extensions →</a
+            >
+          </article>
+          <article>
+            <h3>MCP Events</h3>
+            <p>
+              <code>@event</code> types a client subscribes to by webhook.
+              Endpoints are verified before the first delivery, every delivery
+              is signed, and on Node the socket is pinned to a checked address.
+            </p>
+            <a href="docs/guides/mcp-events.html">Push events →</a>
+          </article>
+          <article>
+            <h3>MCP gateway</h3>
+            <p>
+              <code>@agentback/mcp-host</code> joins several upstream MCP
+              servers into one surface and relays their elicitation questions
+              to your client.
+            </p>
+            <a
+              href="https://github.com/ninemindai/agentback/tree/main/packages/mcp-host#host-extensions-through-the-gateway"
+              >Gateway README →</a
             >
           </article>
         </div>
@@ -534,6 +578,10 @@
             <a href="docs/guides/secure-mcp-over-http.html"
               >Secure MCP over HTTP</a
             >
+            <a href="docs/guides/mcp-apps-widgets.html"
+              >MCP Apps &amp; host extensions</a
+            >
+            <a href="docs/guides/mcp-events.html">MCP Events</a>
             <a href="docs/guides/deploy-to-production.html"
               >Deploy to production</a
             >
